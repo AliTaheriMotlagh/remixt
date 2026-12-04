@@ -560,11 +560,13 @@ export async function updateStation(station: RadioStation, patch: { name?: strin
       settings_json = ${JSON.stringify(settings)}
     WHERE id = ${station.id}
   `;
+  radioChanged(station.slug);
 }
 
 export async function deleteStation(station: RadioStation) {
   if (station.slug === HOUSE_SLUG) throw new Error("Remixt Radio can't be deleted");
   await sql`DELETE FROM radio_stations WHERE id = ${station.id}`;
+  radioChanged(station.slug);
 }
 
 // ------------------------------------------------------------- the clock
@@ -742,31 +744,64 @@ export type RadioFeed = {
   canManage: boolean;
 };
 
-export async function readFeed(slug: string, { sessionId, user, heartbeat }: { sessionId: string; user: User | null; heartbeat: boolean }): Promise<RadioFeed | null> {
+// --- The feed, shared -----------------------------------------------------------------------------
+//
+// Every listener's tab polls every 5 s, and nearly all of the answer is the
+// same for everyone on a station: what's on, what's next, the vote, the
+// requests. So it's read once for all of them (at most every
+// RADIO_FRESH_MS, one read at a time, and at once after a vote, a request
+// or the DJ's console), and each tab gets its own part from that: its vote,
+// its requests. Listeners reporting in are written together every couple of
+// seconds. Before, every poll was a dozen statements — three of them writes.
+
+const RADIO_FRESH_MS = 1000;
+/** Older than fresh but younger than this, the last read is answered with at once while a new one is made. */
+const RADIO_STALE_MS = 6000;
+const LISTENERS_FLUSH_MS = 2000;
+
+type SharedRadio = {
+  at: number;
+  station: RadioStation;
+  now: QueueRow | null;
+  upcoming: QueueRow | null;
+  fading: QueueRow | null;
+  upNext: QueueRow[];
+  history: QueueRow[];
+  listeners: number;
+  votes: Map<string, number>;
+  /** Each listener's vote this round. */
+  voteOf: Map<string, string>;
+  requests: (ItemRow & { count: number; status: string; names: string[] })[];
+  /** Each listener's open requests, by item key. */
+  requestsOf: Map<string, Set<string>>;
+};
+
+const radioFeeds = new Map<string, { value: SharedRadio | null; reading: Promise<SharedRadio | null> | null; changes: number }>();
+
+/** The next poll of this station reads afresh (something here just changed it). */
+export function radioChanged(slug: string) {
+  const entry = radioFeeds.get(slug);
+  if (!entry) return;
+  entry.changes++;
+  // 0: out of date — the next poll waits for a new read (it must show the change).
+  if (entry.value) entry.value.at = 0;
+}
+
+async function readShared(slug: string): Promise<SharedRadio | null> {
   let station = await getStation(slug);
   if (!station) return null;
   if (await tick(station)) station = (await getStation(slug))!;
-  const me = listenerKey(user?.id ?? null, sessionId);
-  if (heartbeat) {
-    await sql`
-      INSERT INTO radio_listeners (station_id, listener_id, user_id) VALUES (${station.id}, ${me}, ${user?.id ?? null})
-      ON CONFLICT (station_id, listener_id) DO UPDATE SET last_seen = now(), user_id = COALESCE(EXCLUDED.user_id, radio_listeners.user_id)
-    `;
-  }
-  const [nowRows, djRows, history, listeners, votes, mine, requests, upcomingRows] = await Promise.all([
+  const [nowRows, djRows, history, listeners, votes, requests, requesters, upcomingRows] = await Promise.all([
     sql<QRow[]>`SELECT * FROM radio_queue WHERE station_id = ${station.id} AND status = 'playing' AND starts_at <= now() AND ends_at > now() ORDER BY starts_at DESC LIMIT 2`,
     sql<QRow[]>`SELECT * FROM radio_queue WHERE station_id = ${station.id} AND status = 'next' ORDER BY sort, id LIMIT 20`,
     sql<QRow[]>`SELECT * FROM radio_queue WHERE station_id = ${station.id} AND status IN ('played', 'skipped') ORDER BY id DESC LIMIT 12`,
     sql<{ n: number }[]>`SELECT count(*)::int AS n FROM radio_listeners WHERE station_id = ${station.id} AND last_seen > now() - make_interval(secs => ${LISTENING_SECONDS})`,
     station.round_id !== null
-      ? sql<{ kind: string; item_id: string; n: number }[]>`SELECT kind, item_id, count(*)::int AS n FROM radio_votes WHERE station_id = ${station.id} AND round_id = ${station.round_id} GROUP BY kind, item_id`
-      : Promise.resolve([] as { kind: string; item_id: string; n: number }[]),
-    station.round_id !== null
-      ? sql<{ kind: string; item_id: string }[]>`SELECT kind, item_id FROM radio_votes WHERE station_id = ${station.id} AND round_id = ${station.round_id} AND listener_id = ${me}`
-      : Promise.resolve([] as { kind: string; item_id: string }[]),
-    sql<(ItemRow & { count: number; mine: boolean; status: string; names: string[]; first_at: Date })[]>`
+      ? sql<{ listener_id: string; kind: string; item_id: string }[]>`SELECT listener_id, kind, item_id FROM radio_votes WHERE station_id = ${station.id} AND round_id = ${station.round_id}`
+      : Promise.resolve([] as { listener_id: string; kind: string; item_id: string }[]),
+    sql<(ItemRow & { count: number; status: string; names: string[]; first_at: Date })[]>`
       SELECT kind, item_id, max(title) AS title, max(artist) AS artist, max(cover) AS cover, max(duration) AS duration, max(bpm) AS bpm,
-             count(DISTINCT listener_id)::int AS count, bool_or(listener_id = ${me}) AS mine,
+             count(DISTINCT listener_id)::int AS count,
              CASE WHEN bool_or(status = 'accepted') THEN 'accepted' ELSE 'pending' END AS status,
              (array_agg(DISTINCT name) FILTER (WHERE name <> ''))[1:3] AS names, min(created_at) AS first_at
       FROM radio_requests WHERE station_id = ${station.id} AND status IN ('pending', 'accepted')
@@ -774,35 +809,123 @@ export async function readFeed(slug: string, { sessionId, user, heartbeat }: { s
       ORDER BY count(DISTINCT listener_id) DESC, min(created_at)
       LIMIT 30
     `,
+    sql<{ listener_id: string; kind: string; item_id: string }[]>`
+      SELECT listener_id, kind, item_id FROM radio_requests WHERE station_id = ${station.id} AND status IN ('pending', 'accepted') LIMIT 20000
+    `,
     sql<QRow[]>`SELECT * FROM radio_queue WHERE station_id = ${station.id} AND status = 'playing' AND starts_at > now() ORDER BY starts_at LIMIT 1`,
   ]);
   const now = nowRows[0] ? queueOf(nowRows[0]) : null;
   // Listeners at the song's busiest moment, for the reports.
-  if (now && heartbeat && listeners[0].n > now.listenersPeak) {
+  if (now && listeners[0].n > now.listenersPeak) {
     await sql`UPDATE radio_queue SET listeners_peak = GREATEST(listeners_peak, ${listeners[0].n}) WHERE id = ${now.rowId}`;
     now.listenersPeak = listeners[0].n;
   }
-  const count = new Map(votes.map((v) => [`${v.kind}:${v.item_id}`, v.n]));
-  const choices = station.choices.map((c) => ({ ...c, votes: count.get(itemKey(c)) ?? 0 }));
+  const count = new Map<string, number>();
+  const voteOf = new Map<string, string>();
+  for (const v of votes) {
+    const key = `${v.kind}:${v.item_id}`;
+    count.set(key, (count.get(key) ?? 0) + 1);
+    voteOf.set(v.listener_id, key);
+  }
+  const requestsOf = new Map<string, Set<string>>();
+  for (const r of requesters) {
+    let mine = requestsOf.get(r.listener_id);
+    if (!mine) requestsOf.set(r.listener_id, (mine = new Set()));
+    mine.add(`${r.kind}:${r.item_id}`);
+  }
   return {
-    station: { slug: station.slug, name: station.name, tagline: station.tagline, owner_name: station.owner_name, settings: station.settings },
-    serverNow: Date.now(),
+    at: Date.now(),
+    station,
     now,
     upcoming: upcomingRows[0] ? queueOf(upcomingRows[0]) : null,
     fading: nowRows[1] ? queueOf(nowRows[1]) : null,
     upNext: djRows.map(queueOf),
+    history: history.map(queueOf),
+    listeners: listeners[0].n,
+    votes: count,
+    voteOf,
+    requests,
+    requestsOf,
+  };
+}
+
+async function sharedRadio(slug: string): Promise<SharedRadio | null> {
+  let entry = radioFeeds.get(slug);
+  if (!entry) radioFeeds.set(slug, (entry = { value: null, reading: null, changes: 0 }));
+  const age = entry.value ? Date.now() - entry.value.at : Infinity;
+  if (entry.value && age < RADIO_FRESH_MS) return entry.value;
+  if (!entry.reading) {
+    const reading = readShared(slug);
+    const changes = entry.changes;
+    const e = entry;
+    e.reading = reading;
+    reading
+      .then((value) => {
+        if (value && e.changes !== changes) value.at = 0;
+        e.value = value;
+        // A station that's gone isn't kept.
+        if (!value) radioFeeds.delete(slug);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (e.reading === reading) e.reading = null;
+      });
+  }
+  // A few seconds old and nothing changed here since: answered now, the new read lands for the next poll.
+  if (entry.value && entry.value.at > 0 && age < RADIO_STALE_MS) return entry.value;
+  return entry.reading;
+}
+
+const pendingListeners = new Map<string, { station_id: string; listener_id: string; user_id: string | null }>();
+let listenersTimer: ReturnType<typeof setTimeout> | null = null;
+
+function reportListener(stationId: string, me: string, userId: string | null) {
+  pendingListeners.set(`${stationId} ${me}`, { station_id: stationId, listener_id: me, user_id: userId });
+  listenersTimer ??= setTimeout(() => void flushListeners(), LISTENERS_FLUSH_MS);
+}
+
+/** Every listener who reported in, written in one statement. */
+export async function flushListeners() {
+  listenersTimer = null;
+  const rows = [...pendingListeners.values()];
+  pendingListeners.clear();
+  for (let i = 0; i < rows.length; i += 1000) {
+    await sql`
+      INSERT INTO radio_listeners ${sql(rows.slice(i, i + 1000), "station_id", "listener_id", "user_id")}
+      ON CONFLICT (station_id, listener_id) DO UPDATE SET last_seen = now(), user_id = COALESCE(EXCLUDED.user_id, radio_listeners.user_id)
+    `.catch(() => {});
+  }
+}
+
+export async function readFeed(slug: string, { sessionId, user, heartbeat }: { sessionId: string; user: User | null; heartbeat: boolean }): Promise<RadioFeed | null> {
+  const shared = await sharedRadio(slug);
+  if (!shared) return null;
+  const { station } = shared;
+  const me = listenerKey(user?.id ?? null, sessionId);
+  if (heartbeat) reportListener(station.id, me, user?.id ?? null);
+  const choices = station.choices.map((c) => ({ ...c, votes: shared.votes.get(itemKey(c)) ?? 0 }));
+  const mine = shared.requestsOf.get(me);
+  const manager = canManage(user, station);
+  return {
+    station: { slug: station.slug, name: station.name, tagline: station.tagline, owner_name: station.owner_name, settings: station.settings },
+    serverNow: Date.now(),
+    now: shared.now,
+    upcoming: shared.upcoming,
+    fading: shared.fading,
+    upNext: shared.upNext,
     vote: {
       round: station.round_id,
       choices,
-      mine: mine[0] ? `${mine[0].kind}:${mine[0].item_id}` : null,
+      mine: shared.voteOf.get(me) ?? null,
       total: choices.reduce((n, c) => n + c.votes, 0),
     },
-    requests: requests
-      .filter((r) => r.status === "accepted" || r.mine || canManage(user, station))
+    requests: shared.requests
+      .map((r) => ({ ...r, mine: !!mine?.has(`${r.kind}:${r.item_id}`) }))
+      .filter((r) => r.status === "accepted" || r.mine || manager)
       .map((r) => ({ ...itemOf(r), count: r.count, mine: r.mine, status: r.status as "pending" | "accepted", names: r.names ?? [] })),
-    history: history.map(queueOf),
-    listeners: listeners[0].n,
-    canManage: canManage(user, station),
+    history: shared.history,
+    listeners: shared.listeners,
+    canManage: manager,
   };
 }
 
@@ -815,6 +938,7 @@ export async function castVote(station: RadioStation, me: string, kind: RadioKin
     INSERT INTO radio_votes (station_id, round_id, listener_id, kind, item_id) VALUES (${station.id}, ${round}, ${me}, ${kind}, ${id})
     ON CONFLICT (station_id, round_id, listener_id) DO UPDATE SET kind = EXCLUDED.kind, item_id = EXCLUDED.item_id, created_at = now()
   `;
+  radioChanged(station.slug);
 }
 
 /** A listener asks for a song. Returns whether it waits for the DJ. */
@@ -842,12 +966,14 @@ export async function makeRequest(
     VALUES (${station.id}, ${kind}, ${id}, ${item.title}, ${item.artist}, ${item.cover}, ${item.duration}, ${item.bpm ?? null}, ${me}, ${user?.id ?? null},
             ${(user?.artist_name ?? name).trim().slice(0, 40)}, ${message.trim().slice(0, MESSAGE_MAX)}, ${status})
   `;
+  radioChanged(station.slug);
   return { status };
 }
 
 /** A listener takes their request back. */
 export async function withdrawRequest(station: RadioStation, me: string, kind: RadioKind, id: string) {
   await sql`DELETE FROM radio_requests WHERE station_id = ${station.id} AND listener_id = ${me} AND kind = ${kind} AND item_id = ${id} AND status IN ('pending', 'accepted')`;
+  radioChanged(station.slug);
 }
 
 // ------------------------------------------------------------------ console
@@ -866,6 +992,14 @@ export type ConsoleAction =
   | { action: "settings"; name?: string; tagline?: string; settings?: Partial<RadioSettings> };
 
 export async function consoleAction(station: RadioStation, a: ConsoleAction) {
+  try {
+    return await applyConsoleAction(station, a);
+  } finally {
+    radioChanged(station.slug);
+  }
+}
+
+async function applyConsoleAction(station: RadioStation, a: ConsoleAction) {
   switch (a.action) {
     case "skip": {
       // Ends what's on now. A next song already chosen starts now; else one is chosen now.

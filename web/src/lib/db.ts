@@ -31,6 +31,8 @@ function connect(): Sql {
     idle_timeout: 30,
     max_lifetime: 10 * 60,
     connect_timeout: 10,
+    // "Already exists, skipping" from the schema checks' CREATE … IF NOT EXISTS: not news, and it filled the logs.
+    onnotice: () => {},
   });
   // Kept across dev hot reloads (and, harmlessly, for the life of a
   // production server process) so there's one pool, not one per reload.

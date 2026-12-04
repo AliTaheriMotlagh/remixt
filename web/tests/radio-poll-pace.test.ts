@@ -19,6 +19,15 @@ describe("radio poll pace", () => {
     assert.ok(onScreen < locked && locked < idle);
   });
 
+  test("a big crowd on screen is asked less often, never slower than a locked phone", () => {
+    const small = pollEvery({ hidden: false, playing: true, listeners: 20 });
+    const big = pollEvery({ hidden: false, playing: true, listeners: 600 });
+    const huge = pollEvery({ hidden: false, playing: true, listeners: 5000 });
+    assert.equal(small, 5_000);
+    assert.ok(small < big && big < huge);
+    assert.ok(huge < pollEvery({ hidden: true, playing: true, listeners: 5000 }));
+  });
+
   test("a locked phone still learns of the next song with most of its lead to spare", () => {
     const locked = pollEvery({ hidden: true, playing: true });
     assert.ok(locked * 4 <= NEXT_LEAD_SECONDS * 1000, "at least three-quarters of the lead left to mix it");

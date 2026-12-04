@@ -121,6 +121,8 @@ export function useLiveConnection(
         const feed = (await res.json()) as Feed;
         if (cancelled) return;
         failures = 0;
+        // A big crowd: the server asks listeners to poll less often, so it keeps up with all of them.
+        if (!isHost && feed.pollMs > 0) delay = Math.min(10_000, Math.max(FAST_MS, feed.pollMs));
 
         // Agree with the server's clock: the reading with the shortest
         // round trip is the most trustworthy one.

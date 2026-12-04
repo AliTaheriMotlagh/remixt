@@ -103,6 +103,7 @@ describe("live sessions", () => {
     assert.equal(f.stream.remixId, remixId);
     assert.equal(f.stream.viewers, 1);
     assert.equal(f.audience.guests, 1, "the crowd comes with a heartbeat");
+    assert.equal(f.pollMs, 1500, "a small room polls quickly");
 
     // Guests chat under a name; links are stripped; fast repeats are slowed.
     await ok(await chat(g1, id, "hello  there http://spam.example/x", "Ada"));
@@ -224,8 +225,10 @@ describe("live sessions", () => {
     await ok(await json(host, "PATCH", `/api/live/${id}`, { action: "start" }));
     assert.equal((await feed(guest("x"), id)).stream.status, "live");
 
-    // The host's tab dies and nobody ends the session.
+    // The host's tab dies and nobody ends the session. (Edited straight in the database here, so the
+    // feed's shared read — reused for up to 3 s by every tab while a new one is made — is waited out first.)
     await sql`UPDATE live_streams SET host_seen_at = now() - interval '2 minutes' WHERE id = ${id}`;
+    await new Promise((r) => setTimeout(r, 3100));
     assert.equal((await feed(guest("y"), id)).stream.hostAway, true);
     await sql`UPDATE live_streams SET host_seen_at = now() - interval '30 minutes' WHERE id = ${id}`;
     const dir2 = await ok(await fetch(`${BASE_URL}/api/live`));
@@ -340,5 +343,14 @@ describe("live sessions", () => {
     assert.equal((await fetch(`${BASE_URL}/live/${randomUUID()}`)).status, 404);
     assert.equal((await fetch(`${BASE_URL}/api/live/${randomUUID()}/feed?sid=abcdefgh1`)).status, 404);
     assert.equal((await fetch(`${BASE_URL}/api/live/x/feed?sid=bad`)).status, 400);
+  });
+});
+
+describe("a big crowd", () => {
+  test("listeners are asked to poll less often as the room grows, so one server keeps up", async () => {
+    const { pollMsFor } = await import("../src/lib/livePace.ts");
+    assert.equal(pollMsFor(10), 1500);
+    assert.equal(pollMsFor(300), 2500);
+    assert.equal(pollMsFor(5000), 4000);
   });
 });

@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { pollMsFor } from "./livePace";
 import sql from "./db";
 import { ensureSchema } from "./schema";
 import { ensureSocialSchema } from "./social";
@@ -192,10 +193,12 @@ function streamSelect() {
 
 /** Ends live sessions whose host disappeared without pressing "End". */
 async function endAbandoned() {
-  await sql`
+  const ended = await sql<{ id: string }[]>`
     UPDATE live_streams SET status = 'ended', ended_at = now()
     WHERE status = 'live' AND host_seen_at < now() - make_interval(mins => ${ABANDONED_MINUTES})
+    RETURNING id
   `;
+  for (const { id } of ended) feedChanged(id);
 }
 
 export async function getStream(id: string): Promise<LiveStream | null> {
@@ -306,6 +309,7 @@ export async function startStream(id: string) {
     UPDATE live_streams SET status = 'live', started_at = now(), host_seen_at = now(), state_at = now()
     WHERE id = ${id} AND status = 'scheduled' RETURNING host_id
   `;
+  feedChanged(id);
   if (row) await announceLive(id, row.host_id);
   return !!row;
 }
@@ -317,6 +321,7 @@ export async function endStream(id: string) {
       state_json = ${JSON.stringify({ ...IDLE_STATE })}, state_version = state_version + 1
     WHERE id = ${id} AND status IN ('live', 'scheduled')
   `;
+  feedChanged(id);
 }
 
 export type StreamPatch = Partial<{
@@ -331,6 +336,14 @@ export type StreamPatch = Partial<{
 
 export async function updateStream(id: string, patch: StreamPatch) {
   await ensureLiveSchema();
+  try {
+    await applyPatch(id, patch);
+  } finally {
+    feedChanged(id);
+  }
+}
+
+async function applyPatch(id: string, patch: StreamPatch) {
   if (patch.title !== undefined) await sql`UPDATE live_streams SET title = ${patch.title} WHERE id = ${id}`;
   if (patch.description !== undefined) await sql`UPDATE live_streams SET description = ${patch.description} WHERE id = ${id}`;
   if (patch.tags !== undefined) await sql`UPDATE live_streams SET tags = ${normaliseTags(patch.tags)} WHERE id = ${id}`;
@@ -365,6 +378,7 @@ export async function publishMix(id: string, mixJson: string) {
     WHERE id = ${id} AND status = 'live' AND mode = 'studio'
     RETURNING mix_version AS version
   `;
+  feedChanged(id);
   if (row) await keepMix(id, mixJson);
   return row?.version ?? null;
 }
@@ -394,6 +408,7 @@ export async function publishState(id: string, state: LiveStageState) {
       state_version = state_version + 1, host_seen_at = now()
     WHERE id = ${id} AND status = 'live'
   `;
+  feedChanged(id);
   // Keyframes that only confirm what was already known stay out of the replay.
   if (stateChanged(parseState(before.state_json), state, before.ago)) {
     await sql`
@@ -455,6 +470,8 @@ export type Feed = {
   /** Studio sessions: the host's mix, when it changed since the tab's `mixVersion` (null: nothing yet). */
   mix?: unknown;
   you: { banned: boolean };
+  /** How long a listener's tab waits before asking again (longer in a big crowd, so one server keeps up). */
+  pollMs: number;
 };
 
 type StreamRow = {
@@ -500,6 +517,276 @@ const eventColumns = (sessionId = "") => sql`
   (e.user_id IS NOT NULL AND e.user_id = s.host_id) AS is_host
 `;
 
+// --- The feed, shared ---------------------------------------------------------------------------
+//
+// Every tab in a session polls the feed every second or two, and nearly all
+// of it is the same for everyone: the stage, the counts, the chat. So it's
+// read from the database once for all of them (at most every FEED_FRESH_MS,
+// one read at a time, and at once after any change made here: a message,
+// the host's stage, moderation) and each tab gets its own slice of it: the
+// events it hasn't had, which of them are its own, whether it's banned.
+// Tabs reporting in as viewers are written together every couple of
+// seconds rather than one by one. Measured on the production container
+// size (half a CPU), this took one session from ~400 listeners to thousands.
+
+/** How old the shared read may be before the next poll reads again. */
+const FEED_FRESH_MS = 700;
+/** Older than fresh but younger than this (and nothing changed here since), the last read is answered with at once while a new one is made. */
+const FEED_STALE_MS = 3000;
+/** Events kept in the shared read: enough for every tab following along. */
+const FEED_WINDOW = 200;
+/** How often the viewers who reported in are written, together. */
+const VIEWERS_FLUSH_MS = 2000;
+/** The host's "still here" is written at most this often. */
+const HOST_SEEN_EVERY_MS = 5000;
+
+type SharedEvent = LiveEvent & { session_id: string };
+
+type SharedFeed = {
+  /** When it was read (this server's clock, ms). */
+  at: number;
+  /** First reports already written when this was read (see FeedEntry). */
+  counted: { arrivals: number; guests: number };
+  /** The database's clock minus this server's: "now" for a tab is this server's clock plus it. */
+  clockOffset: number;
+  row: StreamRow;
+  /** The newest events (reactions too), oldest first. */
+  events: SharedEvent[];
+  /** Every event after this id is in `events` (0: the session has no older ones). */
+  complete: number;
+  /** The newest chat, for a tab just opened. */
+  recentChat: SharedEvent[];
+  hidden: number[];
+  reactions: Record<string, number>;
+  viewers: number;
+  pinned: SharedEvent | null;
+  bans: Set<string>;
+  audience: Audience;
+  /** A studio session's mix, at `mixVersion`. */
+  mix: unknown;
+  mixVersion: number | null;
+};
+
+/**
+ * `changes`: bumped by every change made here, so a read that began before one isn't kept as fresh.
+ * `arrivals` / `guestArrivals`: tabs that reported in for the first time (counted at once, written with the
+ * next batch); `written`: how many of them were written when the last shared read began, so the count
+ * shown is the read's plus the ones it can't have seen yet.
+ */
+type FeedEntry = {
+  value: SharedFeed | null;
+  reading: Promise<SharedFeed | null> | null;
+  usedAt: number;
+  changes: number;
+  arrivals: number;
+  guestArrivals: number;
+  written: { arrivals: number; guests: number };
+};
+const feeds = new Map<string, FeedEntry>();
+
+/** The next poll of this session reads afresh (something here just changed it). */
+export function feedChanged(streamId: string) {
+  const entry = feeds.get(streamId);
+  if (!entry) return;
+  entry.changes++;
+  if (entry.value) entry.value.at = 0;
+}
+
+function sharedRead(streamId: string, previous: SharedFeed | null, counted: SharedFeed["counted"]): Promise<SharedFeed | null> {
+  return (async () => {
+    const asked = Date.now();
+    const [row] = await sql<StreamRow[]>`
+      SELECT s.id, s.mode, s.mix_version, s.host_id, s.status, s.title, s.remix_id, s.state_json,
+             (extract(epoch FROM s.state_at) * 1000)::float8 AS state_at, s.state_version, s.mod_version,
+             s.chat_mode, s.slow_mode, s.pinned_event_id::float8 AS pinned_event_id, s.peak_viewers,
+             (s.status = 'live' AND s.host_seen_at < now() - make_interval(secs => ${HOST_AWAY_SECONDS})) AS away,
+             (extract(epoch FROM now()) * 1000)::float8 AS now
+      FROM live_streams s WHERE s.id = ${streamId}
+    `;
+    const answered = Date.now();
+    if (!row) return null;
+    const columns = sql`${eventColumns()}, e.session_id`;
+    const [events, recentChat, hiddenRows, reactionRows, viewerRow, bans, members, guests, pinnedRows, mixRows] = await Promise.all([
+      sql<SharedEvent[]>`
+        SELECT * FROM (
+          SELECT ${columns} FROM live_events e
+          JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
+          WHERE e.stream_id = ${streamId} AND NOT e.hidden
+          ORDER BY e.id DESC LIMIT ${FEED_WINDOW}
+        ) recent ORDER BY id
+      `,
+      sql<SharedEvent[]>`
+        SELECT * FROM (
+          SELECT ${columns} FROM live_events e
+          JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
+          WHERE e.stream_id = ${streamId} AND e.kind <> 'reaction' AND NOT e.hidden
+          ORDER BY e.id DESC LIMIT 60
+        ) recent ORDER BY id
+      `,
+      sql<{ id: number }[]>`
+        SELECT id::float8 AS id FROM live_events
+        WHERE stream_id = ${streamId} AND hidden AND kind = 'chat' ORDER BY id DESC LIMIT 300
+      `,
+      sql<{ emoji: string; total: number }[]>`SELECT emoji, total FROM live_reactions WHERE stream_id = ${streamId}`,
+      sql<{ viewers: number }[]>`
+        SELECT COUNT(DISTINCT COALESCE(user_id, session_id))::int AS viewers FROM live_viewers
+        WHERE stream_id = ${streamId} AND last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
+      `,
+      sql<{ who: string }[]>`SELECT who FROM live_bans WHERE stream_id = ${streamId}`,
+      sql<{ id: string; name: string; color: string }[]>`
+        SELECT DISTINCT ON (u.id) u.id, u.artist_name AS name, u.avatar_color AS color
+        FROM live_viewers v JOIN users u ON u.id = v.user_id
+        WHERE v.stream_id = ${streamId} AND v.last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
+        ORDER BY u.id LIMIT 60
+      `,
+      sql<{ n: number }[]>`
+        SELECT COUNT(*)::int AS n FROM live_viewers
+        WHERE stream_id = ${streamId} AND user_id IS NULL
+          AND last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
+      `,
+      row.pinned_event_id
+        ? sql<SharedEvent[]>`
+            SELECT ${columns} FROM live_events e
+            JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
+            WHERE e.id = ${row.pinned_event_id} AND NOT e.hidden
+          `
+        : Promise.resolve([] as SharedEvent[]),
+      // A studio session's mix is read only when it has changed.
+      row.mode === "studio" && previous?.mixVersion !== row.mix_version
+        ? sql<{ mix_json: string | null }[]>`SELECT mix_json FROM live_streams WHERE id = ${streamId}`
+        : Promise.resolve(null),
+    ]);
+
+    const viewers = viewerRow[0]?.viewers ?? 0;
+    if (row.status === "live" && viewers > row.peak_viewers) {
+      await sql`UPDATE live_streams SET peak_viewers = GREATEST(peak_viewers, ${viewers}) WHERE id = ${streamId}`;
+      row.peak_viewers = viewers;
+    }
+    let mix: unknown = previous?.mix ?? null;
+    let mixVersion = previous?.mixVersion ?? null;
+    if (mixRows) {
+      try {
+        mix = mixRows[0]?.mix_json ? JSON.parse(mixRows[0].mix_json) : null;
+      } catch {
+        mix = null;
+      }
+      mixVersion = row.mix_version;
+    }
+    return {
+      at: Date.now(),
+      counted,
+      // The database's clock at the middle of the round trip.
+      clockOffset: row.now - (asked + answered) / 2,
+      row,
+      events,
+      complete: events.length < FEED_WINDOW ? 0 : events[0].id - 1,
+      recentChat,
+      hidden: hiddenRows.map((h) => h.id),
+      reactions: Object.fromEntries(reactionRows.map((r) => [r.emoji, r.total])),
+      viewers,
+      pinned: pinnedRows[0] ?? null,
+      bans: new Set(bans.map((b) => b.who)),
+      audience: { signedIn: members, guests: guests[0]?.n ?? 0 },
+      mix,
+      mixVersion,
+    };
+  })();
+}
+
+/** The session as everyone sees it: the last shared read, or a new one if that's too old (one at a time). */
+async function sharedFeed(streamId: string): Promise<SharedFeed | null> {
+  const now = Date.now();
+  let entry = feeds.get(streamId);
+  if (!entry) {
+    // Sessions nobody has polled for a minute are let go.
+    for (const [id, e] of feeds) {
+      if (now - e.usedAt > 60_000 && !e.reading) {
+        feeds.delete(id);
+        knownViewers.delete(id);
+        hostSeen.delete(id);
+      }
+    }
+    entry = { value: null, reading: null, usedAt: now, changes: 0, arrivals: 0, guestArrivals: 0, written: { arrivals: 0, guests: 0 } };
+    feeds.set(streamId, entry);
+  }
+  entry.usedAt = now;
+  const age = entry.value ? now - entry.value.at : Infinity;
+  if (entry.value && age < FEED_FRESH_MS) return entry.value;
+  if (!entry.reading) {
+    const reading = sharedRead(streamId, entry.value, { ...entry.written });
+    const changes = entry.changes;
+    entry.reading = reading;
+    reading
+      .then((value) => {
+        // Changed while it was being read: good for the tabs waiting on it, but the next poll reads again.
+        if (value && entry.changes !== changes) value.at = 0;
+        entry.value = value;
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (entry.reading === reading) entry.reading = null;
+      });
+  }
+  // Only getting old (not changed here): answered now; the new read lands for the next poll.
+  if (entry.value && entry.value.at > 0 && age < FEED_STALE_MS) return entry.value;
+  // Out of date, or a read already under way: the answer is just as fresh for this tab.
+  return entry.reading;
+}
+
+/** Viewers who reported in since the last write, by session. */
+const pendingViewers = new Map<string, Map<string, string | null>>();
+let viewersTimer: ReturnType<typeof setTimeout> | null = null;
+const hostSeen = new Map<string, number>();
+
+/** Tabs this server has seen report in, per session (a first report is counted at once). */
+const knownViewers = new Map<string, Set<string>>();
+
+/** A tab reporting in: written with the next batch; a first report counts it at once (see FeedEntry). */
+function reportViewer(streamId: string, sessionId: string, userId: string | null) {
+  let known = knownViewers.get(streamId);
+  if (!known) knownViewers.set(streamId, (known = new Set()));
+  if (!known.has(sessionId)) {
+    known.add(sessionId);
+    const entry = feeds.get(streamId);
+    if (entry) {
+      entry.arrivals++;
+      if (!userId) entry.guestArrivals++;
+    }
+  }
+  let tabs = pendingViewers.get(streamId);
+  if (!tabs) pendingViewers.set(streamId, (tabs = new Map()));
+  if (!tabs.has(sessionId) || userId) tabs.set(sessionId, userId);
+  viewersTimer ??= setTimeout(() => void flushViewers(), VIEWERS_FLUSH_MS);
+}
+
+/** Every viewer who reported in, written in one statement. */
+export async function flushViewers() {
+  viewersTimer = null;
+  const rows = [...pendingViewers].flatMap(([stream_id, tabs]) => [...tabs].map(([session_id, user_id]) => ({ stream_id, session_id, user_id })));
+  // The first reports in this batch: once written, the next shared read counts them itself.
+  const writing = new Map([...pendingViewers.keys()].map((id) => {
+    const e = feeds.get(id);
+    return [id, e ? { arrivals: e.arrivals, guests: e.guestArrivals } : null] as const;
+  }));
+  pendingViewers.clear();
+  for (let i = 0; i < rows.length; i += 1000) {
+    const batch = rows.slice(i, i + 1000);
+    await sql`
+      INSERT INTO live_viewers ${sql(batch, "stream_id", "session_id", "user_id")}
+      ON CONFLICT (stream_id, session_id) DO UPDATE SET last_seen = now(), user_id = COALESCE(EXCLUDED.user_id, live_viewers.user_id)
+    `.catch(() => {});
+  }
+  for (const [id, count] of writing) {
+    const e = feeds.get(id);
+    if (e && count) e.written = count;
+  }
+}
+
+/** A tab's own copy of an event: whether it sent it, and nobody's session id. */
+function forTab({ session_id, ...event }: SharedEvent, sessionId: string): LiveEvent {
+  return { ...event, mine: session_id === sessionId };
+}
+
 /**
  * Everything a tab needs to stay in step: the stage state, the counts, and
  * the chat and reactions since `after` (the id of the last event it has).
@@ -518,117 +805,51 @@ export async function readFeed(
   }
 ): Promise<Feed | null> {
   await ensureLiveSchema();
-  const [row] = await sql<StreamRow[]>`
-    SELECT s.id, s.mode, s.mix_version, s.host_id, s.status, s.title, s.remix_id, s.state_json,
-           (extract(epoch FROM s.state_at) * 1000)::float8 AS state_at, s.state_version, s.mod_version,
-           s.chat_mode, s.slow_mode, s.pinned_event_id::float8 AS pinned_event_id, s.peak_viewers,
-           (s.status = 'live' AND s.host_seen_at < now() - make_interval(secs => ${HOST_AWAY_SECONDS})) AS away,
-           (extract(epoch FROM now()) * 1000)::float8 AS now
-    FROM live_streams s WHERE s.id = ${streamId}
-  `;
-  if (!row) return null;
-  const isHost = !!opts.userId && opts.userId === row.host_id;
-  const live = row.status === "live";
+  const shared = await sharedFeed(streamId);
+  if (!shared) return null;
+  const isHost = !!opts.userId && opts.userId === shared.row.host_id;
+  const live = shared.row.status === "live";
 
   if (live && isHost) {
-    await sql`UPDATE live_streams SET host_seen_at = now() WHERE id = ${streamId}`;
+    const last = hostSeen.get(streamId) ?? 0;
+    if (Date.now() - last > HOST_SEEN_EVERY_MS) {
+      hostSeen.set(streamId, Date.now());
+      await sql`UPDATE live_streams SET host_seen_at = now() WHERE id = ${streamId}`;
+      // Back after being away: everyone hears so at once.
+      if (shared.row.away) feedChanged(streamId);
+    }
   } else if (live && opts.heartbeat) {
-    await sql`
-      INSERT INTO live_viewers (stream_id, session_id, user_id)
-      VALUES (${streamId}, ${opts.sessionId}, ${opts.userId})
-      ON CONFLICT (stream_id, session_id) DO UPDATE SET last_seen = now(), user_id = COALESCE(EXCLUDED.user_id, live_viewers.user_id)
-    `;
+    reportViewer(streamId, opts.sessionId, opts.userId);
   }
+  const { row } = shared;
+  // Tabs that reported in since the read began (not written yet) count too.
+  const entry = feeds.get(streamId);
+  const viewers = shared.viewers + Math.max(0, (entry?.arrivals ?? 0) - shared.counted.arrivals);
+  const guests = shared.audience.guests + Math.max(0, (entry?.guestArrivals ?? 0) - shared.counted.guests);
 
-  // A fresh tab gets the recent chat; one that's following along gets what's new.
-  const fresh = opts.after <= 0;
-  const [events, hiddenRows, reactionRows, viewerRow, bans] = await Promise.all([
-    fresh
-      ? sql<LiveEvent[]>`
-          SELECT * FROM (
-            SELECT ${eventColumns(opts.sessionId)} FROM live_events e
-            JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
-            WHERE e.stream_id = ${streamId} AND e.kind <> 'reaction' AND NOT e.hidden
-            ORDER BY e.id DESC LIMIT 60
-          ) recent ORDER BY id
-        `
-      : sql<LiveEvent[]>`
-          SELECT ${eventColumns(opts.sessionId)} FROM live_events e
-          JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
-          WHERE e.stream_id = ${streamId} AND e.id > ${opts.after} AND NOT e.hidden
-          ORDER BY e.id LIMIT 120
-        `,
-    row.mod_version !== opts.modVersion
-      ? sql<{ id: number }[]>`
-          SELECT id::float8 AS id FROM live_events
-          WHERE stream_id = ${streamId} AND hidden AND kind = 'chat' ORDER BY id DESC LIMIT 300
-        `
-      : Promise.resolve([] as { id: number }[]),
-    sql<{ emoji: string; total: number }[]>`SELECT emoji, total FROM live_reactions WHERE stream_id = ${streamId}`,
-    sql<{ viewers: number }[]>`
-      SELECT COUNT(DISTINCT COALESCE(user_id, session_id))::int AS viewers FROM live_viewers
-      WHERE stream_id = ${streamId} AND last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
-    `,
-    sql<{ who: string }[]>`
-      SELECT who FROM live_bans WHERE stream_id = ${streamId}
-        AND who IN (${opts.userId ? `user:${opts.userId}` : "-"}, ${`sid:${opts.sessionId}`})
-    `,
-  ]);
-
-  const viewers = viewerRow[0]?.viewers ?? 0;
-  let peak = row.peak_viewers;
-  if (live && viewers > peak) {
-    peak = viewers;
-    await sql`UPDATE live_streams SET peak_viewers = GREATEST(peak_viewers, ${viewers}) WHERE id = ${streamId}`;
-  }
-
-  let pinned: LiveEvent | null = null;
-  if (row.pinned_event_id) {
-    const [p] = await sql<LiveEvent[]>`
+  // A fresh tab gets the recent chat; one that's following along gets what's new —
+  // from the shared read, or (a tab that fell far behind) from the database.
+  let events: LiveEvent[];
+  if (opts.after <= 0) events = shared.recentChat.map((e) => forTab(e, opts.sessionId));
+  else if (opts.after >= shared.complete) events = shared.events.filter((e) => e.id > opts.after).slice(0, 120).map((e) => forTab(e, opts.sessionId));
+  else {
+    events = await sql<LiveEvent[]>`
       SELECT ${eventColumns(opts.sessionId)} FROM live_events e
       JOIN live_streams s ON s.id = e.stream_id LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.id = ${row.pinned_event_id} AND NOT e.hidden
+      WHERE e.stream_id = ${streamId} AND e.id > ${opts.after} AND NOT e.hidden
+      ORDER BY e.id LIMIT 120
     `;
-    pinned = p ?? null;
   }
 
-  // A studio session's mix only travels when it has changed since the tab's copy.
-  let mix: unknown = undefined;
-  if (row.mode === "studio" && opts.mixVersion !== undefined && opts.mixVersion !== row.mix_version) {
-    const [m] = await sql<{ mix_json: string }[]>`SELECT mix_json FROM live_streams WHERE id = ${streamId}`;
-    try {
-      mix = m?.mix_json ? JSON.parse(m.mix_json) : null;
-    } catch {
-      mix = null;
-    }
-  }
-
-  // Who's here: the host's audience list, and the crowd on everyone's dance
-  // floor (sent with a listener's heartbeat, every few polls).
-  let audience: Audience | undefined;
-  if (isHost || (live && opts.heartbeat)) {
-    const [members, guests] = await Promise.all([
-      sql<{ id: string; name: string; color: string }[]>`
-        SELECT DISTINCT ON (u.id) u.id, u.artist_name AS name, u.avatar_color AS color
-        FROM live_viewers v JOIN users u ON u.id = v.user_id
-        WHERE v.stream_id = ${streamId} AND v.last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
-        ORDER BY u.id LIMIT 60
-      `,
-      sql<{ n: number }[]>`
-        SELECT COUNT(*)::int AS n FROM live_viewers
-        WHERE stream_id = ${streamId} AND user_id IS NULL
-          AND last_seen > now() - make_interval(secs => ${VIEWER_ONLINE_SECONDS})
-      `,
-    ]);
-    audience = { signedIn: members, guests: guests[0]?.n ?? 0 };
-  }
+  const banned = shared.bans.has(`sid:${opts.sessionId}`) || (!!opts.userId && shared.bans.has(`user:${opts.userId}`));
+  const mix = row.mode === "studio" && opts.mixVersion !== undefined && opts.mixVersion !== shared.mixVersion ? shared.mix : undefined;
 
   return {
-    now: row.now,
+    now: Date.now() + shared.clockOffset,
     stream: {
       status: row.status,
       mode: row.mode,
-      mixVersion: row.mix_version,
+      mixVersion: shared.mixVersion ?? row.mix_version,
       title: row.title,
       remixId: row.remix_id,
       state: parseState(row.state_json),
@@ -637,17 +858,19 @@ export async function readFeed(
       modVersion: row.mod_version,
       chatMode: row.chat_mode,
       slowMode: row.slow_mode,
-      pinned,
+      pinned: shared.pinned ? forTab(shared.pinned, opts.sessionId) : null,
       viewers,
-      peak,
+      peak: Math.max(row.peak_viewers, viewers),
       hostAway: row.away,
-      reactions: Object.fromEntries(reactionRows.map((r) => [r.emoji, r.total])),
+      reactions: shared.reactions,
     },
     events,
-    hidden: hiddenRows.map((h) => h.id),
-    audience,
-    you: { banned: bans.length > 0 },
+    hidden: row.mod_version !== opts.modVersion ? shared.hidden : [],
+    // Who's here: the host's audience list, and the crowd on everyone's dance floor (with a listener's heartbeat).
+    audience: isHost || (live && opts.heartbeat) ? { ...shared.audience, guests } : undefined,
+    you: { banned },
     mix,
+    pollMs: pollMsFor(viewers),
   };
 }
 
@@ -716,6 +939,7 @@ export async function sendChat(
     VALUES (${stream.id}, ${who.userId}, ${who.sessionId}, ${who.userId ? null : cleanGuestName(who.guestName, who.sessionId)}, 'chat', ${body})
     RETURNING id::float8 AS id
   `;
+  feedChanged(stream.id);
   return { ok: true, id: row.id };
 }
 
@@ -744,6 +968,7 @@ export async function sendReaction(
     INSERT INTO live_reactions (stream_id, emoji, total) VALUES (${stream.id}, ${emoji}, ${n})
     ON CONFLICT (stream_id, emoji) DO UPDATE SET total = live_reactions.total + ${n}
   `;
+  feedChanged(stream.id);
   return { ok: true, id: row.id };
 }
 
@@ -778,6 +1003,7 @@ export async function hideMessage(streamId: string, eventId: number, ban: boolea
       pinned_event_id = CASE WHEN pinned_event_id = ${eventId} THEN NULL ELSE pinned_event_id END
     WHERE id = ${streamId}
   `;
+  feedChanged(streamId);
   return true;
 }
 
@@ -787,6 +1013,7 @@ export async function pinMessage(streamId: string, eventId: number | null) {
     if (!ok) return false;
   }
   await sql`UPDATE live_streams SET pinned_event_id = ${eventId}, mod_version = mod_version + 1 WHERE id = ${streamId}`;
+  feedChanged(streamId);
   return true;
 }
 

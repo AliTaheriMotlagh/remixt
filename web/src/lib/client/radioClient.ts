@@ -260,7 +260,7 @@ export function useRadio(
       timer = setTimeout(async () => {
         await poll();
         next();
-      }, pollEvery({ hidden: document.hidden, playing: playing.current }));
+      }, pollEvery({ hidden: document.hidden, playing: playing.current, listeners: feedRef.current?.listeners }));
     };
     const onVisible = () => {
       if (document.hidden) return;

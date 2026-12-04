@@ -8,8 +8,10 @@
  * while playing in the background (the next song is announced
  * NEXT_LEAD_SECONDS — 90 s — ahead, and a song change is polled for at
  * its exact moment anyway), and rare for a hidden page not playing.
+ * A big crowd (`listeners`) is asked less often on screen too, so one
+ * server keeps up with it: a vote count a few seconds late is fine.
  */
-export function pollEvery({ hidden, playing }: { hidden: boolean; playing: boolean }): number {
-  if (!hidden) return 5_000;
+export function pollEvery({ hidden, playing, listeners = 0 }: { hidden: boolean; playing: boolean; listeners?: number }): number {
+  if (!hidden) return listeners < 300 ? 5_000 : listeners < 1000 ? 8_000 : 12_000;
   return playing ? 15_000 : 60_000;
 }
