@@ -127,6 +127,12 @@ type LyricsState = {
   select: (id: string | null) => void;
   /** A new sheet, opened. */
   create: (sheet: Pick<LyricSheet, "title" | "artist" | "text" | "source" | "aligned" | "song" | "mix">) => string;
+  /**
+   * The open sheet, picked by hand for the mix with these songs: it goes
+   * with them from now on (see LyricSheet.mix), so it isn't swapped for
+   * another sheet the next time the Studio opens.
+   */
+  keepWithMix: (keys: string[]) => void;
   /** The open sheet's title or artist (or whether it's lined up with the beat). */
   rename: (patch: Partial<Pick<LyricSheet, "title" | "artist" | "aligned">>) => void;
   /** The open sheet's text as typed (no undo step for every key). */
@@ -287,6 +293,17 @@ export const useLyrics = create<LyricsState>((set, get) => {
       persist(sheets, id);
       set({ sheets, activeId: id, lines: parseLyrics(full.text), past: [], future: [], selectedLine: null });
       return id;
+    },
+    keepWithMix: (keys) => {
+      const { sheets, activeId } = get();
+      const sheet = sheets.find((s) => s.id === activeId);
+      // The singer's own words go with any beat already.
+      if (!sheet || !keys.length || sheet.source === "own" || sheet.source === "ai") return;
+      const mix = [...new Set([...(sheet.mix ?? []), ...keys])].slice(-12);
+      if (mix.length === sheet.mix?.length) return;
+      const next = sheets.map((s) => (s.id === activeId ? { ...s, mix } : s));
+      persist(next, activeId);
+      set({ sheets: next });
     },
     rename: (patch) => {
       const { sheets, activeId } = get();

@@ -78,6 +78,7 @@ import { clampRange, clipLyrics, clipParts, defaultPart, lineRange, MAX_CLIP_SEC
 import { formatClock, isSung, sectionsOf } from "@/lib/lyrics";
 import { shortPath } from "@/lib/shareLinks";
 import { togglePlay } from "./LyricsPanel";
+import { ClipLyricsCard, ClipLyricsSheet } from "./ClipLyrics";
 
 // The clip editor: a video of a part of the song for Reels, TikTok,
 // Shorts, Stories, X or YouTube, made full screen like a video editor.
@@ -452,6 +453,10 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
   const lanes = useStudioStore((s) => s.lanes);
   const lines = useLyrics((s) => s.lines);
   const sheet = useLyrics(activeSheet);
+  /** The lyrics picker open over the editor (see ClipLyricsSheet). */
+  const [pickingLyrics, setPickingLyrics] = useState(false);
+  const loadLyrics = useLyrics((s) => s.load);
+  useEffect(() => loadLyrics(), [loadLyrics]);
 
   // Where each line is sung on the edited vocal — every copy of it — so a clip of the second chorus still has its words.
   const places = useMemo<Places | undefined>(() => (sheet ? (t: number) => sungAt(lanes, t, rankFor(sheet)) : undefined), [lanes, sheet]);
@@ -940,10 +945,16 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
   const lyricsNote = words.length
     ? `${words.length} line${words.length === 1 ? "" : "s"} sung in this part`
     : hasTimedWords
-      ? "No lyrics are sung in this part — pick another part to show them"
+      ? "None sung in this part — pick another part to show them"
       : lines.some(isSung)
-        ? "The lyrics aren't timed yet — time them in the Lyrics panel to put them on the video"
-        : "No lyrics open — find or write some in the Lyrics panel to put them on the video";
+        ? "Not timed yet — time them in Part to put them on the video"
+        : "None yet — add them in Part";
+  // Lyrics picked here go on the video.
+  const lyricsPicked = () => {
+    setPickingLyrics(false);
+    set((d) => (d.elements.lyrics.visible ? d : setElement(d, "lyrics", { visible: true })));
+  };
+  const lyricsCard = <ClipLyricsCard inPart={words.length} onFind={() => setPickingLyrics(true)} />;
 
   const tabs: { id: Tab; label: string; icon: ReactNode }[] = [
     { id: "part", label: "Part", icon: <Scissors className="h-4 w-4" /> },
@@ -953,6 +964,7 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
 
   const partPanel = (
     <div className="flex flex-col gap-5">
+      <Section title="Lyrics">{lyricsCard}</Section>
       <Section title="Which part of the song" aside={<span className="text-xs font-semibold tabular-nums">{formatClock(range.start)}–{formatClock(range.end)} · {Math.round(length)} s</span>}>
         <div className="flex flex-wrap gap-1.5">
           {parts.map((p) => (
@@ -1009,6 +1021,8 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
   const bg = design.background;
   const designPanel = (
     <div className="flex flex-col gap-5">
+      {/* No timed lyrics yet: put right here, before the look. */}
+      {!hasTimedWords && design.elements.lyrics.visible && lyricsCard}
       <Section title="Shape">
         <div className="grid grid-cols-4 gap-1.5">
           {CLIP_FORMAT_ORDER.map((f) => (
@@ -1112,7 +1126,7 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
             </button>
           </div>
 
-          {selected === "lyrics" && <p className={`rounded-xl px-3 py-2 text-xs ${words.length ? "bg-vocals/10 text-foreground" : "bg-beat/10 text-beat"}`}>{lyricsNote}</p>}
+          {selected === "lyrics" && lyricsCard}
 
           {ELEMENT_INFO[selected].text && (
             <label className="flex flex-col gap-1.5">
@@ -1216,7 +1230,7 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
               })}
             </ul>
           </Section>
-          {!words.length && <p className="text-[11px] text-muted">Lyrics: {lyricsNote.toLowerCase()}.</p>}
+          {!words.length && <p className="text-[11px] text-muted">Lyrics — {lyricsNote}.</p>}
         </>
       )}
     </div>
@@ -1439,6 +1453,7 @@ export default function ClipDialog({ title, artist, remixId, me }: { title: stri
           )}
         </aside>
       </div>
+      {pickingLyrics && <ClipLyricsSheet onClose={() => setPickingLyrics(false)} onPicked={lyricsPicked} />}
     </div>,
     document.body
   );

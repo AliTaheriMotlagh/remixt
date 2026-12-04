@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { mixSongsOf, sungSongs, wordsOf } from "../src/lib/client/mixSongs.ts";
+import { mixSongsOf, sheetFitsMix, sungSongs, wordsOf } from "../src/lib/client/mixSongs.ts";
+import type { LyricSheet } from "../src/lib/client/lyricsStore.ts";
 import type { StudioLane } from "../src/lib/client/studioStore.ts";
 
 const lane = (laneId: string, kind: "vocals" | "beat", trackTitle: string, artistName = "Someone") =>
@@ -81,5 +82,22 @@ describe("wordsOf: whose words, everywhere", () => {
 
   test("an instrumental with no beat song either: nothing", () => {
     assert.deepEqual(wordsOf([]).songs, []);
+  });
+});
+
+describe("sheetFitsMix", () => {
+  const sheet = (patch: Partial<LyricSheet>) => ({ id: "s", title: "Gol", artist: "Ebi", text: "", source: "library", updatedAt: 0, ...patch }) as LyricSheet;
+  const mix = mixSongsOf([lane("v", "vocals", "Shayea - Deli")]);
+
+  test("found lyrics for another song don't go with this mix", () => {
+    assert.equal(sheetFitsMix(sheet({ song: "ebi gol" }), mix), false);
+  });
+
+  test("picked by hand for this mix, they go with it, whatever song they're the words of", () => {
+    assert.equal(sheetFitsMix(sheet({ song: "ebi gol", mix: [mix[0].key] }), mix), true);
+  });
+
+  test("the singer's own words go with any mix", () => {
+    assert.equal(sheetFitsMix(sheet({ source: "own" }), mix), null);
   });
 });

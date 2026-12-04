@@ -99,9 +99,11 @@ export function mixSongFor(title: string, artist: string, songs: MixSong[]): Mix
 export function sheetFitsMix(sheet: LyricSheet, songs: MixSong[]): boolean | null {
   if (sheet.source === "own" || sheet.source === "ai") return null;
   const keys = songs.map((m) => m.key);
-  if (sheet.song) return keys.includes(sheet.song) || !!mixSongFor(sheet.title, sheet.artist, songs);
+  // Picked by hand over a mix (LyricSheet.mix): it goes with that mix too, whatever song it's the words of.
+  const pickedFor = !!sheet.mix?.some((k) => keys.includes(k));
+  if (sheet.song) return keys.includes(sheet.song) || pickedFor || !!mixSongFor(sheet.title, sheet.artist, songs);
   // Found for no song in particular: it goes with the mix it was picked over.
-  if (sheet.mix?.length) return sheet.mix.some((k) => keys.includes(k)) || !!mixSongFor(sheet.title, sheet.artist, songs);
+  if (sheet.mix?.length) return pickedFor || !!mixSongFor(sheet.title, sheet.artist, songs);
   // Kept from before sheets knew their song: left as it is, open over any mix.
   return null;
 }

@@ -2,36 +2,31 @@
 
 import PlusText from "@/components/PlusText";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { ArrowLeft, Check, ChevronDown, ClipboardPaste, Clock, Download, ExternalLink, FileText, Globe, Link2, Loader2, Music2, PenLine, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ClipboardPaste, Clock, ExternalLink, FileText, Link2, Loader2, PenLine, Search, Sparkles, Trash2 } from "lucide-react";
 import { useLyrics, type LyricSheet } from "@/lib/client/lyricsStore";
 import { autoTimeSheet, importLyrics, importLyricsLink, isTakeLane, laneOfRecording, searchLyrics, stemEnvelope, type SearchAnswer, type SongHint } from "@/lib/client/lyricsSources";
 import { mixSongFor, sheetFitsMix, songKey, useMixSongs, type MixSong } from "@/lib/client/mixSongs";
 import { rankByVoice, voiceProfile, type VoiceFit, type VoiceProfile } from "@/lib/lyricsFit";
-import { bringSongIn, useBringing } from "@/lib/client/songImport";
 import { useStudioStore } from "@/lib/client/studioStore";
 import { useStudioView } from "@/lib/client/studioView";
 import { placeOnStem } from "@/lib/client/vocalTime";
 import { formatClock, isSung, isSynced, parseLyrics, serializeLyrics, splitSongTitle, type LyricsPage, type LyricsResult } from "@/lib/lyrics";
 import { isLyricsLink, lyricsFromFile, lyricsFromHtml, lyricsLinkFrom, looksLikeHtml, type ImportedLyrics } from "@/lib/lyricsImport";
+import { hasPersian, matchScore, normalizePersian } from "@/lib/lyricsSearch";
 import type { MusicPage } from "@/lib/musicPages";
 
-function safeHost(url: string) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
-import { hasPersian, matchScore, normalizePersian } from "@/lib/lyricsSearch";
-
-// Choosing the lyrics to sing from, all on one screen: look a song up (in
-// Persian or English letters — the mix's own song is looked up as soon as
-// this opens, its best match on top) in the lyrics library, on Genius and
-// on Iranian music sites (which have the words most Persian songs are
-// missing from the library — and the song's MP3, to bring into the mix),
-// paste a lyrics page's link or embed code, open a lyrics file (LRC, SRT,
-// VTT, text), paste the words, write them, or have the AI write them — and
-// the sheets used before (this song's first), to switch back to or delete.
+// Choosing the lyrics to sing from (or to show on a clip), kept simple:
+//
+//   1. One box. A song's name (Persian or English letters) is looked up; a
+//      lyrics page's link or embed code is read; the words themselves,
+//      pasted in, are used as they are. The mix's own song is looked up as
+//      soon as this opens.
+//   2. One list of what was found — the lyrics library, Iranian music
+//      sites and Genius together, the likeliest first — each with one
+//      button: Use.
+//   3. A small row for words of your own (paste, type, AI, a file), and the
+//      lyrics used before, folded away.
+//
 // However the words come in, they're timed on the way (autoTimeSheet):
 // from the library's timed copy of the song, or from the singing in the
 // song's vocal lane — and lined up with where the song plays in the mix.
@@ -41,175 +36,129 @@ import { hasPersian, matchScore, normalizePersian } from "@/lib/lyricsSearch";
 /** The last search, kept while the page is open: closing and opening the picker shows it again. */
 let lastSearch: { label: string; forKey: string | null; answer: SearchAnswer } | null = null;
 
-function rememberSearch(search: NonNullable<typeof lastSearch>) {
-  lastSearch = search;
-}
+/** How many results show before "Show more". */
+const FIRST_SHOWN = 5;
 
-/** The mix lane playing this recording, if any (see laneOfRecording). */
-const laneOf = laneOfRecording;
+function safeHost(url: string) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
 
 /** The first lines of a sheet, without their times, to glance at. */
-function previewOf(result: LyricsResult) {
-  const lines = parseLyrics(result.plain ?? result.synced ?? "").map((l) => l.text);
-  return lines.slice(0, 14).join("\n");
+function previewOf(result: LyricsResult, lines = 14) {
+  return parseLyrics(result.plain ?? result.synced ?? "")
+    .filter(isSung)
+    .map((l) => l.text)
+    .slice(0, lines)
+    .join("\n");
 }
 
-function QuickAction({ icon: Icon, label, onClick, tone }: { icon: ComponentType<{ className?: string }>; label: string; onClick: () => void; tone: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className="flex min-h-11 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-border bg-background/50 px-1 py-1.5 text-[11px] font-semibold leading-tight transition-colors hover:border-vocals/60 hover:bg-surface-raised sm:flex-row sm:gap-1.5 sm:px-2 sm:text-xs"
-    >
-      <Icon className={`shrink-0 ${tone}`} /> <span className="max-w-full truncate">{label}</span>
-    </button>
-  );
+/** Words pasted in, rather than a song's name: a few lines of them. */
+function looksLikeWords(text: string) {
+  return text.split(/\r?\n/).filter((l) => l.trim()).length >= 3;
 }
 
-function ResultRow({
-  result,
-  onUse,
-  matchesMix,
-  busy,
-  best = false,
-  fit = null,
-}: {
-  result: LyricsResult;
-  onUse: () => void;
-  matchesMix: boolean;
-  busy: boolean;
-  best?: boolean;
-  /** How well it fits the song's vocal in the mix (see lyricsFit.ts). */
-  fit?: VoiceFit | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const usable = !!(result.plain || result.synced);
+/** One thing found, from wherever: one row, one button. */
+type Found =
+  | { kind: "library"; key: string; result: LyricsResult; fit: VoiceFit | null; mixMatch: boolean }
+  | { kind: "genius"; key: string; page: LyricsPage }
+  | { kind: "site"; key: string; page: MusicPage };
+
+function FoundRow({ item, top, sure, onUse, busy }: { item: Found; top: boolean; sure: boolean; onUse: () => void; busy: boolean }) {
+  const library = item.kind === "library" ? item.result : null;
+  // The top result shows its first lines straight away: one look says whether it's the song.
+  const [open, setOpen] = useState(top && !!library);
+  const title = library ? library.title : item.kind === "library" ? "" : item.page.title;
+  const artist = library ? library.artist : item.kind === "library" ? "" : item.page.artist;
+  const from = item.kind === "genius" ? "Genius" : item.kind === "site" ? item.page.site : null;
+  const preview = library ? previewOf(library, top ? 6 : 14) : "";
   return (
-    <li className={`rounded-xl border transition-colors hover:border-vocals/50 ${best ? "border-vocals/60 bg-vocals/5" : "border-border bg-background/50"}`}>
-      <div className="flex items-center gap-2 p-2">
-        <button onClick={() => setOpen((v) => !v)} className="min-w-0 flex-1 text-left" aria-expanded={open} title="Show the first lines">
-          <p dir="auto" className="truncate text-sm font-medium">
-            {result.title}
-          </p>
-          <p dir="auto" className="truncate text-[11px] text-muted">
-            {[result.artist, result.duration ? formatClock(result.duration) : ""].filter(Boolean).join(" · ")}
-          </p>
-          <span className="mt-1 flex flex-wrap gap-1">
-            {best && <span className="rounded-full bg-vocals px-1.5 py-px text-[10px] font-bold text-white">Best match</span>}
-            {result.synced ? (
-              <span className="flex items-center gap-1 rounded-full bg-success/15 px-1.5 py-px text-[10px] font-semibold text-success" title="Every line has its time — they'll follow the song">
-                <Clock className="h-3 w-3" /> Timed
-              </span>
-            ) : result.instrumental && !usable ? (
-              <span className="rounded-full bg-foreground/10 px-1.5 py-px text-[10px] text-muted">Instrumental</span>
-            ) : (
-              <span className="rounded-full bg-foreground/10 px-1.5 py-px text-[10px] text-muted" title="Timed for you when you use them — from the library or your mix's vocals">
-                Words · auto-timed
-              </span>
-            )}
-            {matchesMix && (
-              <span className="flex items-center gap-1 rounded-full bg-brand/15 px-1.5 py-px text-[10px] font-semibold text-brand-strong" title="Same length as the song in your mix — likely the same recording">
-                <Music2 className="h-3 w-3" /> Your song
+    <li className={`overflow-hidden rounded-xl border transition-colors ${top ? "border-vocals/60 bg-vocals/5" : "border-border bg-background/50 hover:border-vocals/40"}`}>
+      {top && (
+        <p className="flex items-center gap-1.5 px-3 pt-2 text-[10px] font-bold uppercase tracking-wide text-vocals">
+          {sure ? <Check className="h-3 w-3" /> : null} {sure ? "Best match" : "Top result"}
+        </p>
+      )}
+      <div className="flex items-center gap-2 p-2 ps-3">
+        <button
+          onClick={() => library && setOpen((v) => !v)}
+          className="min-w-0 flex-1 text-left"
+          aria-expanded={library ? open : undefined}
+          disabled={!library}
+          title={library ? "Show the first lines" : undefined}
+        >
+          <span dir="auto" className="block truncate text-sm font-semibold">
+            {title}
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted">
+            {artist && (
+              <span dir="auto" className="truncate">
+                {artist}
               </span>
             )}
-            {fit && fit.score >= 0.75 && (
-              <span className="rounded-full bg-success/15 px-1.5 py-px text-[10px] font-semibold text-success" title={`Checked against the vocal in your mix: ${fit.why}`}>
-                Fits the vocal
+            {library?.duration ? <span className="shrink-0 tabular-nums">· {formatClock(library.duration)}</span> : null}
+            {library?.synced ? (
+              <span className="flex shrink-0 items-center gap-0.5 font-semibold text-success" title="Every line has its time — they follow the song">
+                · <Clock className="h-3 w-3" /> Timed
               </span>
-            )}
-            {fit && fit.score < 0.35 && (
-              <span className="rounded-full bg-foreground/10 px-1.5 py-px text-[10px] text-muted" title="Checked against the vocal in your mix">
-                {fit.why.charAt(0).toUpperCase() + fit.why.slice(1)}
-              </span>
-            )}
+            ) : from ? (
+              <span className="shrink-0 truncate">· {from}</span>
+            ) : null}
+            {item.kind === "library" && item.mixMatch && <span className="shrink-0 font-semibold text-brand-strong max-sm:hidden">· Your recording</span>}
           </span>
         </button>
-        <ChevronDown className={`shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />
+        {library && <ChevronDown className={`h-4 w-4 shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />}
         <button
           onClick={onUse}
-          disabled={!usable || busy}
-          className="h-10 shrink-0 rounded-lg bg-vocals px-4 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+          disabled={busy}
+          className={`h-10 shrink-0 rounded-lg px-4 text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-40 ${top ? "bg-vocals text-white" : "border border-vocals/50 text-vocals"}`}
+          aria-label={`Use the lyrics of “${title}”`}
         >
           Use
         </button>
       </div>
-      {open && (
-        <pre dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap border-t border-border px-3 py-2 font-sans text-xs leading-relaxed text-muted">
-          {previewOf(result) || "No words — an instrumental."}
+      {open && preview && (
+        <pre dir="auto" className="max-h-44 overflow-y-auto whitespace-pre-wrap border-t border-border/60 px-3 py-2 font-sans text-xs leading-relaxed text-muted">
+          {preview}
         </pre>
       )}
     </li>
   );
 }
 
-function WebRow({ page, onUse, busy }: { page: LyricsPage; onUse: () => void; busy: boolean }) {
+function OwnWay({ icon: Icon, label, onClick }: { icon: ComponentType<{ className?: string }>; label: string; onClick: () => void }) {
   return (
-    <li className="flex items-center gap-2 rounded-xl border border-border bg-background/50 p-2 transition-colors hover:border-vocals/50">
-      {page.image ? (
-        // eslint-disable-next-line @next/next/no-img-element -- a small remote thumbnail
-        <img src={page.image} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" loading="lazy" referrerPolicy="no-referrer" />
-      ) : (
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-surface-raised text-muted">
-          <FileText />
-        </span>
-      )}
-      <span className="min-w-0 flex-1">
-        <span dir="auto" className="block truncate text-sm font-medium">
-          {page.title}
-        </span>
-        <span dir="auto" className="block truncate text-[11px] text-muted">
-          {[page.artist, "Genius"].filter(Boolean).join(" · ")}
-        </span>
-      </span>
-      <a href={page.url} target="_blank" rel="noopener noreferrer" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:text-foreground" aria-label={`Open “${page.title}” on Genius`}>
-        <ExternalLink />
-      </a>
-      <button onClick={onUse} disabled={busy} className="h-10 shrink-0 rounded-lg bg-vocals px-4 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40">
-        Use
-      </button>
-    </li>
+    <button
+      onClick={onClick}
+      className="flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-background/50 px-2 text-xs font-semibold text-muted transition-colors hover:border-vocals/60 hover:text-foreground"
+    >
+      <Icon className="h-4 w-4 shrink-0 text-vocals" /> <span className="truncate">{label}</span>
+    </button>
   );
 }
 
-/** A song's page on an Iranian music site: its words to sing from, and the song itself to bring into the mix. */
-function SiteRow({ page, onLyrics, busy }: { page: MusicPage; onLyrics: () => void; busy: boolean }) {
-  const bringing = useBringing(page.url);
-  const name = [page.artist, page.title].filter(Boolean).join(" – ");
-  return (
-    <li className="flex items-center gap-2 rounded-xl border border-border bg-background/50 p-2 transition-colors hover:border-vocals/50">
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-beat/15 text-beat">
-        <Globe />
-      </span>
-      <a href={page.url} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1" title="Open the page">
-        <span dir="auto" className="block truncate text-sm font-medium">
-          {page.title}
-        </span>
-        <span dir="auto" className="block truncate text-[11px] text-muted">
-          {[page.artist, page.site].filter(Boolean).join(" · ")}
-        </span>
-      </a>
-      <button
-        onClick={() => {
-          const why = bringSongIn(page.url, name);
-          if (why) useStudioView.getState().notify(why, "error");
-        }}
-        disabled={bringing}
-        className="flex h-10 shrink-0 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-semibold transition-colors hover:border-beat disabled:opacity-60"
-        title="Bring the song into the mix: downloaded, split here into its beat and vocal, kept private to you"
-        aria-label={`Bring “${name}” into the mix`}
-      >
-        {bringing ? <Loader2 className="animate-spin" /> : <Download />} <span className="max-sm:hidden">{bringing ? "Getting…" : "Song"}</span>
-      </button>
-      <button onClick={onLyrics} disabled={busy} className="h-10 shrink-0 rounded-lg bg-vocals px-3 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40" aria-label={`Use the lyrics of “${name}”`}>
-        Lyrics
-      </button>
-    </li>
-  );
-}
-
-export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPicked: () => void; onWrite: () => void; onAi: () => void; onBack?: () => void }) {
+export default function LyricsPicker({
+  onPicked,
+  onWrite,
+  onAi,
+  onBack,
+  title,
+}: {
+  onPicked: () => void;
+  /** Words typed in an editor (left out where there's no editor to hand, e.g. the clip editor). */
+  onWrite?: () => void;
+  onAi?: () => void;
+  onBack?: () => void;
+  /** The heading; "Lyrics" by default. */
+  title?: string;
+}) {
   const sheets = useLyrics((s) => s.sheets);
   const activeId = useLyrics((s) => s.activeId);
   const select = useLyrics((s) => s.select);
+  const keepWithMix = useLyrics((s) => s.keepWithMix);
   const create = useLyrics((s) => s.create);
   const remove = useLyrics((s) => s.remove);
   const removed = useLyrics((s) => s.removed);
@@ -225,13 +174,10 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
   const [forSong, setForSong] = useState<MixSong | null>(() => (kept?.forKey ? mixSongs.find((m) => m.key === kept.forKey) ?? null : null));
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<LyricsResult[] | null>(kept?.answer.results ?? null);
-  const [web, setWeb] = useState<LyricsPage[]>(kept?.answer.web ?? []);
-  const [sites, setSites] = useState<MusicPage[]>(kept?.answer.sites ?? []);
-  const [sure, setSure] = useState(kept?.answer.sure ?? true);
-  /** The library's other results, shown when it isn't sure it has the song. */
-  const [allResults, setAllResults] = useState(false);
-  /** A page or file being read in. */
+  const [answer, setAnswer] = useState<SearchAnswer | null>(kept?.answer ?? null);
+  const [showAll, setShowAll] = useState(false);
+  const [showSaved, setShowSaved] = useState(false);
+  /** A page or file being read in, and the step it's on. */
   const [importing, setImporting] = useState<string | null>(null);
   /** A page that couldn't be read from here, to copy the words from by hand. */
   const [manual, setManual] = useState<{ url: string; title: string; artist: string; why: string } | null>(null);
@@ -239,6 +185,7 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
   /** The newest search: an older one answering late (the mix's song, looked up on opening) doesn't replace it. */
   const searchId = useRef(0);
   const isLink = isLyricsLink(query);
+  const busy = !!importing;
 
   // The song's own vocal in the mix, heard once: results are ranked by how well they fit its singing.
   const vocalLane = useMemo(() => {
@@ -262,6 +209,14 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
   }, [vocalStem]);
   const voiceNow = voice && voice.stemId === vocalStem ? voice.profile : null;
 
+  /** Which song in the mix found lyrics are the words of (see LyricSheet.song) — or, for none in particular, the mix they were picked over. */
+  function binding(title: string, artist: string, source: LyricSheet["source"]): Pick<LyricSheet, "song" | "mix"> {
+    if (source === "own") return {};
+    const song = mixSongFor(title, artist, mixSongs) ?? forSong;
+    if (song) return { song: song.key };
+    return mixSongs.length ? { mix: mixSongs.map((m) => m.key) } : {};
+  }
+
   /**
    * A new sheet from words that came in from anywhere, timed on the way
    * (see autoTimeSheet) — the singer is told how, or how to time them.
@@ -271,7 +226,7 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
     let isAligned = aligned;
     let note = "";
     if (!aligned) {
-      setImporting("Looking for the timing…");
+      setImporting("Timing the words to your song…");
       const timed = await autoTimeSheet(text, { title: lyrics.title, artist: lyrics.artist }, setImporting).catch(() => null);
       if (timed) {
         text = timed.text;
@@ -283,20 +238,12 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
     create({ title: lyrics.title || "Lyrics", artist: lyrics.artist, text, source, aligned: isAligned, ...binding(lyrics.title, lyrics.artist, source) });
     const notify = useStudioView.getState().notify;
     if (note) notify(note);
-    else if (isSynced(parseLyrics(text))) notify(isAligned ? "Lyrics lined up with your song in the mix" : "Lyrics added, with their times");
-    else notify(`Lyrics added${lyrics.source ? ` from ${lyrics.source}` : ""} — no timing found: tap along to time them`);
+    else if (isSynced(parseLyrics(text))) notify(isAligned ? "Lyrics lined up with your song" : "Lyrics added, with their times");
+    else notify(`Lyrics added${lyrics.source ? ` from ${lyrics.source}` : ""} — not timed yet: tap “Get times” to time them`);
     onPicked();
   }
 
-  /** Which song in the mix found lyrics are the words of (see LyricSheet.song) — or, for none in particular, the mix they were picked over. */
-  function binding(title: string, artist: string, source: LyricSheet["source"]): Pick<LyricSheet, "song" | "mix"> {
-    if (source === "own") return {};
-    const song = mixSongFor(title, artist, mixSongs) ?? forSong;
-    if (song) return { song: song.key };
-    return mixSongs.length ? { mix: mixSongs.map((m) => m.key) } : {};
-  }
-
-  /** `song`: what the page is, when known (a Genius result) — tried other ways when the page can't be read, and kept for words pasted from it by hand. */
+  /** `song`: what the page is, when known (a search result) — tried other ways when the page can't be read, and kept for words pasted from it by hand. */
   async function importLink(link: string, song?: SongHint) {
     setError(null);
     setManual(null);
@@ -320,6 +267,7 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
    * site found by the search.
    */
   async function lyricsFromSites(page: MusicPage) {
+    const sites = answer?.sites ?? [];
     const same = sites.filter((p) => p.url !== page.url && matchScore(`${page.artist} ${page.title}`, p.title, p.artist) >= 0.6);
     setError(null);
     setManual(null);
@@ -378,22 +326,18 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
     setSearchedFor(label);
     setSearching(true);
     setError(null);
+    setManual(null);
     const id = ++searchId.current;
     try {
       const found = await searchLyrics(params);
       if (id !== searchId.current) return;
-      setResults(found.results);
-      setWeb(found.web);
-      setSites(found.sites);
-      setSure(found.sure);
-      setAllResults(false);
-      rememberSearch({ label, forKey: target?.key ?? null, answer: found });
+      setAnswer(found);
+      setShowAll(false);
+      lastSearch = { label, forKey: target?.key ?? null, answer: found };
     } catch (err) {
       if (id !== searchId.current) return;
       setError(err instanceof Error ? err.message : "Couldn't search");
-      setResults(null);
-      setWeb([]);
-      setSites([]);
+      setAnswer(null);
     } finally {
       if (id === searchId.current) setSearching(false);
     }
@@ -410,12 +354,46 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
   }, [first?.key]);
 
   /** A library result as the sheet: timed ones put where their recording plays in the mix; words-only ones timed on the way. */
-  async function use(result: LyricsResult) {
+  async function takeResult(result: LyricsResult) {
     let text = result.synced ?? result.plain ?? "";
     // The same recording as a lane in the mix: its times are put where that lane plays.
-    const lane = result.synced ? laneOf(result, useStudioStore.getState().lanes) : null;
+    const lane = result.synced ? laneOfRecording(result, useStudioStore.getState().lanes) : null;
     if (lane) text = serializeLyrics(placeOnStem(parseLyrics(text), lane));
     await addTimed({ title: result.title, artist: result.artist, text, source: "" }, "library", { aligned: !!lane });
+  }
+
+  function takeFound(item: Found) {
+    if (item.kind === "library") void takeResult(item.result);
+    else if (item.kind === "site") void lyricsFromSites(item.page);
+    else void importLink(item.page.url, { title: item.page.title, artist: item.page.artist, geniusId: item.page.id });
+  }
+
+  /** Words pasted in (or a page's HTML): a sheet of them, named after the song searched for or the page they came from. */
+  async function addWords(raw: string) {
+    const text = raw.trim();
+    if (!text) return;
+    const fromPage = looksLikeHtml(text) ? lyricsFromHtml(text, "") : null;
+    const words = fromPage?.text ?? lyricsFromFile(text);
+    if (!parseLyrics(words).some(isSung)) {
+      setError("No words in what was pasted");
+      return;
+    }
+    const firstLine = parseLyrics(words).find(isSung)?.text ?? "";
+    // Named for the song searched for (the mix's, most of the time) — they're its words.
+    const typed = !isLyricsLink(searchedFor) ? searchedFor.trim() : "";
+    const split = splitSongTitle(typed);
+    const from = manual;
+    setManual(null);
+    setError(null);
+    await addTimed(
+      {
+        title: (fromPage?.title || from?.title || forSong?.song || split.song || firstLine).slice(0, 60) || "My lyrics",
+        artist: fromPage?.artist || from?.artist || forSong?.artist || split.artist,
+        text: words.slice(0, 20_000),
+        source: from ? safeHost(from.url) : "",
+      },
+      from || forSong || typed ? "web" : "own"
+    );
   }
 
   async function paste() {
@@ -423,104 +401,83 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
     try {
       text = (await navigator.clipboard.readText()).trim();
     } catch {
-      // Not allowed here: the editor's box takes a long-press paste instead.
+      // Not allowed here: the box takes a long-press paste instead.
     }
     if (!text) {
-      if (manual?.title) {
-        // Named for the page they come from, ready for the words.
-        create({ title: manual.title, artist: manual.artist, text: "", source: "web", ...binding(manual.title, manual.artist, "web") });
-        setManual(null);
-        useLyrics.getState().setView("edit");
-      } else onWrite();
-      useStudioView.getState().notify("Paste the words into the box — long-press, or Ctrl/⌘+V");
+      useStudioView.getState().notify("Paste the words into the box at the top — long-press, or Ctrl/⌘+V");
+      document.getElementById("lyrics-find")?.focus();
       return;
     }
-    // A link or embed code: the page it points to is read.
     if (isLyricsLink(text)) {
       setQuery(text.slice(0, 500));
       await importLink(text);
       return;
     }
-    // A page's HTML: the words on it.
-    const fromPage = looksLikeHtml(text) ? lyricsFromHtml(text, "") : null;
-    const words = fromPage?.text ?? lyricsFromFile(text);
-    const firstLine = parseLyrics(words).find(isSung)?.text ?? "";
-    const typed = query.trim() && !isLyricsLink(query) ? query.trim() : "";
-    const split = splitSongTitle(typed);
-    const from = manual;
-    setManual(null);
-    await addTimed(
-      {
-        title: (fromPage?.title || from?.title || split.song || firstLine).slice(0, 60) || "My lyrics",
-        artist: fromPage?.artist || from?.artist || split.artist,
-        text: words.slice(0, 20_000),
-        source: from ? safeHost(from.url) : "",
-      },
-      from ? "web" : "own"
-    );
+    if (!looksLikeWords(text) && !looksLikeHtml(text)) {
+      // A song's name, most likely: looked up.
+      setQuery(text.slice(0, 200));
+      await search(text.slice(0, 200));
+      return;
+    }
+    await addWords(text);
   }
 
-  const q = normalizePersian(query).toLowerCase();
-  const matching = q && !isLink && !results ? sheets.filter((s) => normalizePersian(`${s.title} ${s.artist}`).toLowerCase().includes(q)) : sheets;
-  // The ones for the song in the mix first.
+  /** A sheet used before, opened — and kept with this mix from now on (it's been picked for it). */
+  function openSaved(sheet: LyricSheet) {
+    if (sheet.id !== activeId) select(sheet.id);
+    keepWithMix(mixSongs.map((m) => m.key));
+    onPicked();
+  }
+
+  /** Surely the song searched for: the recording in the mix, the vocal's singing, or its name all but the same. */
+  function surely(item: Found) {
+    if (item.kind === "library") return item.mixMatch || (item.fit?.score ?? 0) >= 0.75 || matchScore(searchedFor, item.result.title, item.result.artist) >= 0.85;
+    return matchScore(searchedFor, item.page.title, item.page.artist) >= 0.75;
+  }
+
+  // --- What was found, as one list: the likeliest first ---
+  const ranked = useMemo(() => rankByVoice((answer?.results ?? []).filter((r) => r.plain || r.synced), voiceNow), [answer, voiceNow]);
+  const found = useMemo<Found[]>(() => {
+    if (!answer) return [];
+    const library: Found[] = ranked.map(({ result, fit }) => ({ kind: "library", key: `l${result.id}`, result, fit, mixMatch: !!result.synced && !!laneOfRecording(result, lanes) }));
+    // Genius pages for a song the library already has are the same words again; ones nothing like the search, noise.
+    const genius: Found[] = answer.web
+      .filter((p) => matchScore(searchedFor, p.title, p.artist) >= 0.3)
+      .filter((p) => !ranked.some(({ result }) => matchScore(`${p.artist} ${p.title}`, result.title, result.artist) >= 0.85))
+      .map((page) => ({ kind: "genius", key: page.url, page }));
+    const sites: Found[] = answer.sites.map((page) => ({ kind: "site", key: page.url, page }));
+    const top = library[0];
+    const libraryIsIt = !!top && surely(top);
+    // The library not sure it has the song, and the music sites with pages for it: those first.
+    return sites.length && !libraryIsIt ? [...sites, ...library, ...genius] : [...library, ...sites, ...genius];
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `surely` reads `searchedFor`, set with `answer`
+  }, [answer, ranked, lanes]);
+  const top = found[0];
+  const sure = !!top && surely(top);
+  const shown = showAll ? found : found.slice(0, FIRST_SHOWN);
+
+  // --- Lyrics used before: the ones for this song first ---
   const fits = (s: LyricSheet) => mixSongs.length > 0 && sheetFitsMix(s, mixSongs) === true;
+  const q = normalizePersian(query).toLowerCase();
+  const matching = q && !isLink && !answer && !searching ? sheets.filter((s) => normalizePersian(`${s.title} ${s.artist}`).toLowerCase().includes(q)) : sheets;
   const saved = [...matching.filter(fits), ...matching.filter((s) => !fits(s))];
-  const ranked = useMemo(() => rankByVoice(results ?? [], voiceNow), [results, voiceNow]);
-  const voiceFits = useMemo(() => new Map(ranked.map((r) => [r.result.id, r.fit])), [ranked]);
-  const sorted = useMemo(() => ranked.map((r) => r.result), [ranked]);
-  const bestIsMix = !!sorted[0] && ((!!sorted[0].synced && !!laneOf(sorted[0], lanes)) || (voiceFits.get(sorted[0].id)?.score ?? 0) >= 0.75);
-  // The library not sure it has the song, and the music sites with pages for it: those first.
-  const sitesFirst = sites.length > 0 && !sure && !bestIsMix;
-  const shownResults = sitesFirst && !allResults ? sorted.slice(0, 4) : sorted;
-  const sitesBlock = sites.length > 0 && (
-    <>
-      <p className="mt-1 text-[11px] font-semibold uppercase tracking-wide text-muted">On Iranian music sites · lyrics, and the song</p>
-      <ul className="flex flex-col gap-1.5">
-        {sites.map((page) => (
-          <SiteRow key={page.url} page={page} busy={!!importing} onLyrics={() => void lyricsFromSites(page)} />
-        ))}
-      </ul>
-      {sitesFirst && results && results.length > 0 && <p className="mt-1 text-[11px] font-semibold uppercase tracking-wide text-muted">From the lyrics library</p>}
-    </>
-  );
-  const webSearch = `https://www.google.com/search?q=${encodeURIComponent(
-    hasPersian(searchedFor) ? `متن آهنگ ${searchedFor}` : `${searchedFor} lyrics`
-  )}`;
-  const geniusSearch = `https://genius.com/search?q=${encodeURIComponent(searchedFor)}`;
+  const savedOpen = showSaved || (!mixSongs.length && !answer && !searching);
+
+  const webSearch = `https://www.google.com/search?q=${encodeURIComponent(hasPersian(searchedFor) ? `متن آهنگ ${searchedFor}` : `${searchedFor} lyrics`)}`;
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         {onBack && (
-          <button onClick={onBack} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-surface-raised hover:text-foreground" aria-label="Back to the lyrics">
-            <ArrowLeft />
+          <button onClick={onBack} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-surface-raised hover:text-foreground" aria-label="Back">
+            <ArrowLeft className="rtl:rotate-180" />
           </button>
         )}
         <div className="min-w-0">
-          <p className="text-sm font-semibold">{active ? "Change lyrics" : "Lyrics to sing from"}</p>
-          <p className="truncate text-[11px] text-muted">Find a song in Persian or English, paste a lyrics link, or bring your own words.</p>
+          <p className="text-sm font-semibold">{title ?? (active ? "Change the lyrics" : "Add lyrics")}</p>
+          <p className="truncate text-[11px] text-muted">Search a song, paste a link — or paste the words themselves.</p>
         </div>
       </div>
-
-      {mixSongs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-          <Music2 className="h-3.5 w-3.5 shrink-0 text-brand-strong" /> In your mix:
-          {mixSongs.map((m) => (
-            <button
-              key={m.key}
-              onClick={() => void search(m)}
-              dir="auto"
-              aria-pressed={forSong?.key === m.key}
-              className={`max-w-[16rem] truncate rounded-full border px-2.5 py-1 text-[11px] transition-colors hover:border-vocals hover:text-foreground ${
-                forSong?.key === m.key ? "border-vocals bg-vocals/10 font-semibold text-foreground" : "border-border text-muted"
-              }`}
-              title={`Find the lyrics of “${m.song}”`}
-            >
-              {m.artist ? `${m.artist} – ${m.song}` : m.song}
-            </button>
-          ))}
-        </div>
-      )}
 
       <form
         onSubmit={(e) => {
@@ -531,64 +488,80 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
       >
         <div className="relative min-w-0 flex-1">
           {isLink ? (
-            <Link2 className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-vocals" />
+            <Link2 className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-vocals" />
           ) : (
-            <Search className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted" />
+            <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           )}
           <input
+            id="lyrics-find"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onPaste={(e) => {
-              // A pasted link or embed code is read straight away.
               const pasted = e.clipboardData.getData("text");
+              // A link or embed code is read straight away; lines of words are the lyrics themselves.
               if (isLyricsLink(pasted)) {
                 e.preventDefault();
                 setQuery(pasted.trim().slice(0, 500));
                 void importLink(pasted);
+              } else if (looksLikeWords(pasted) || looksLikeHtml(pasted)) {
+                e.preventDefault();
+                void addWords(pasted);
               }
             }}
-            placeholder="Song, artist or link"
+            placeholder="Song and singer, or a link"
             dir="auto"
             type="search"
             enterKeyHint={isLink ? "go" : "search"}
-            aria-label="Search lyrics by song or artist, or paste a link to a lyrics page"
+            aria-label="Search lyrics by song or singer, paste a lyrics page's link, or paste the words"
             className="h-11 w-full rounded-xl border border-border bg-background ps-9 pe-3 text-sm max-lg:text-base"
           />
         </div>
         <button
           type="submit"
-          // Not held while a search runs: a new one replaces it (the mix's song is looked up on opening, and the singer may want another).
-          disabled={!!importing || !query.trim()}
+          disabled={busy || !query.trim()}
           className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-vocals px-4 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
         >
-          {importing ? "Reading…" : searching && query.trim() === searchedFor ? "Looking…" : isLink ? "Import" : "Find"}
+          {isLink ? "Import" : "Find"}
         </button>
       </form>
+
+      {mixSongs.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Songs in your mix">
+          {mixSongs.map((m) => (
+            <button
+              key={m.key}
+              onClick={() => void search(m)}
+              dir="auto"
+              aria-pressed={forSong?.key === m.key}
+              className={`max-w-[14rem] truncate rounded-full border px-2.5 py-1 text-[11px] transition-colors hover:border-vocals hover:text-foreground ${
+                forSong?.key === m.key ? "border-vocals bg-vocals/10 font-semibold text-foreground" : "border-border text-muted"
+              }`}
+              title={`Find the lyrics of “${m.song}”`}
+            >
+              {m.artist ? `${m.artist} – ${m.song}` : m.song}
+            </button>
+          ))}
+        </div>
+      )}
+
       {importing && (
-        <p className="flex items-center gap-2 rounded-xl bg-vocals/10 px-3 py-2 text-xs text-foreground" role="status">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-vocals" /> {importing}
+        <p className="flex items-center gap-2 rounded-xl bg-vocals/10 px-3 py-2.5 text-xs text-foreground" role="status">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-vocals" /> {importing}
         </p>
       )}
-      {error && !searching && !results && <p className="text-xs text-danger" role="alert"><PlusText text={error} /></p>}
+
       {manual && (
         <div className="flex flex-col gap-2 rounded-xl border border-beat/40 bg-beat/10 p-3 text-xs" role="status">
           <p>
             <b dir="auto">{manual.title ? `“${manual.title}”: ` : ""}</b>
-            {manual.why === "no-words"
-              ? "the music sites found have the song but not its words. If you find them on a page:"
-              : `${safeHost(manual.url)} doesn't let the Studio read its pages. Three steps instead:`}
+            {manual.why === "no-words" ? "that page has the song but not its words." : `${safeHost(manual.url)} doesn't let the Studio read it.`} Open it, copy the words, and paste them here.
           </p>
-          <ol className="list-inside list-decimal space-y-0.5 text-muted">
-            <li>Open the page — it opens in a new tab.</li>
-            <li>Select the lyrics and copy them.</li>
-            <li>Come back and tap Paste — they&apos;re timed for you.</li>
-          </ol>
           <div className="flex flex-wrap gap-2">
             <a href={manual.url} target="_blank" rel="noopener noreferrer" className="flex h-10 items-center gap-1.5 rounded-lg border border-border bg-background px-3 font-semibold text-foreground hover:border-vocals">
-              <ExternalLink /> Open the page
+              <ExternalLink className="h-4 w-4" /> Open the page
             </a>
             <button onClick={() => void paste()} className="flex h-10 items-center gap-1.5 rounded-lg bg-vocals px-3 font-semibold text-white hover:opacity-90">
-              <ClipboardPaste /> Paste the words
+              <ClipboardPaste className="h-4 w-4" /> Paste the words
             </button>
             <button onClick={() => setManual(null)} className="h-10 px-2 text-muted hover:text-foreground">
               Not now
@@ -597,11 +570,58 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
         </div>
       )}
 
-      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-        <QuickAction icon={ClipboardPaste} label="Paste" onClick={() => void paste()} tone="text-beat" />
-        <QuickAction icon={FileText} label="File" onClick={() => file.current?.click()} tone="text-success" />
-        <QuickAction icon={PenLine} label="Write" onClick={onWrite} tone="text-vocals" />
-        <QuickAction icon={Sparkles} label="AI" onClick={onAi} tone="text-brand-strong" />
+      {error && !searching && (
+        <p className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger" role="alert">
+          <PlusText text={error} />
+        </p>
+      )}
+
+      {searching && (
+        <section aria-label="Searching" className="flex flex-col gap-1.5">
+          <p dir="auto" className="truncate text-[11px] text-muted">
+            Looking for “{searchedFor}”…
+          </p>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-14 animate-pulse rounded-xl bg-surface-raised" aria-hidden />
+          ))}
+        </section>
+      )}
+
+      {!searching && answer && found.length > 0 && (
+        <section aria-label={`Found for ${searchedFor}`} className="flex flex-col gap-1.5">
+          <ul className="flex flex-col gap-1.5">
+            {shown.map((item) => (
+              <FoundRow key={item.key} item={item} top={item === top} sure={sure} busy={busy} onUse={() => takeFound(item)} />
+            ))}
+          </ul>
+          {found.length > shown.length && (
+            <button onClick={() => setShowAll(true)} className="h-9 self-start rounded-lg px-2 text-xs font-semibold text-vocals hover:bg-vocals/10">
+              Show {found.length - shown.length} more
+            </button>
+          )}
+        </section>
+      )}
+
+      {!searching && answer && found.length === 0 && (
+        <div className="flex flex-col gap-2 rounded-xl border border-dashed border-border px-3 py-3 text-xs text-muted">
+          <p>
+            <b dir="auto" className="text-foreground">
+              Nothing found for “{searchedFor}”.
+            </b>{" "}
+            {hasPersian(searchedFor) ? "Try the singer's name too, or the title in English letters." : "Try the singer's name too, or fewer words."}
+          </p>
+          <p>Or find the words on any site, copy them, and paste them in the box above.</p>
+          <a href={webSearch} target="_blank" rel="noopener noreferrer" className="flex h-10 items-center gap-1.5 self-start rounded-lg border border-border px-3 font-semibold text-foreground hover:border-vocals">
+            <ExternalLink className="h-4 w-4" /> Search the web
+          </a>
+        </div>
+      )}
+
+      <div className={`grid gap-1.5 ${onWrite && onAi ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2"}`} role="group" aria-label="Your own words">
+        <OwnWay icon={ClipboardPaste} label="Paste words" onClick={() => void paste()} />
+        {onWrite && <OwnWay icon={PenLine} label="Type them" onClick={onWrite} />}
+        {onAi && <OwnWay icon={Sparkles} label="Write with AI" onClick={onAi} />}
+        <OwnWay icon={FileText} label="Open a file" onClick={() => file.current?.click()} />
       </div>
       <input
         ref={file}
@@ -613,91 +633,6 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
           e.target.value = "";
         }}
       />
-
-      {(searching || error || results) && (
-        <section aria-label="Found online" className="flex flex-col gap-1.5">
-          <p dir="auto" className="truncate text-[11px] font-semibold uppercase tracking-wide text-muted">
-            {searching ? `Looking for “${searchedFor}”…` : `Found for “${searchedFor}”`}
-          </p>
-          {searching && (
-            <div className="flex flex-col gap-1.5" aria-hidden>
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-16 animate-pulse rounded-xl bg-surface-raised" />
-              ))}
-            </div>
-          )}
-          {!searching && error && <p className="text-xs text-danger"><PlusText text={error} /></p>}
-          {!searching && sitesFirst && sitesBlock}
-          {!searching && results && results.length > 0 && (
-            <ul className="flex flex-col gap-1.5">
-              {shownResults.map((r, i) => (
-                <ResultRow key={r.id} result={r} fit={voiceFits.get(r.id) ?? null} best={i === 0 && !sitesFirst && (bestIsMix || !!forSong || sure)} busy={!!importing} onUse={() => void use(r)} matchesMix={!!r.synced && !!laneOf(r, lanes)} />
-              ))}
-            </ul>
-          )}
-          {!searching && results && shownResults.length < results.length && (
-            <button onClick={() => setAllResults(true)} className="h-9 self-start rounded-lg px-2 text-xs font-semibold text-vocals hover:bg-vocals/10">
-              Show {results.length - shownResults.length} more from the lyrics library
-            </button>
-          )}
-          {!searching && !sitesFirst && sitesBlock}
-          {!searching && web.length > 0 && (
-            <>
-              <p className="mt-1 text-[11px] font-semibold uppercase tracking-wide text-muted">On Genius · words, timed for you</p>
-              <ul className="flex flex-col gap-1.5">
-                {web.map((page) => (
-                  <WebRow key={page.url} page={page} busy={!!importing} onUse={() => void importLink(page.url, { title: page.title, artist: page.artist, geniusId: page.id })} />
-                ))}
-              </ul>
-            </>
-          )}
-          {!searching && results && results.length > 0 && (
-            <p className="text-[11px] text-muted">
-              Not the one?{" "}
-              <a href={geniusSearch} target="_blank" rel="noopener noreferrer" className="font-semibold text-vocals hover:underline">
-                Search Genius
-              </a>{" "}
-              or{" "}
-              <a href={webSearch} target="_blank" rel="noopener noreferrer" className="font-semibold text-vocals hover:underline">
-                the web
-              </a>
-              , copy the page&apos;s link (or its embed code) and paste it in the box above.
-            </p>
-          )}
-          {!searching && results && results.length === 0 && web.length === 0 && sites.length === 0 && (
-            <div className="flex flex-col gap-2 rounded-xl border border-dashed border-border px-3 py-3 text-xs text-muted">
-              <p>
-                <b className="text-foreground">No lyrics found for “{searchedFor}”.</b>{" "}
-                {hasPersian(searchedFor)
-                  ? "Try the artist's name too, or the title in English letters (Finglish)."
-                  : "Try the artist's name too, or fewer words."}
-              </p>
-              <p>Found them on a lyrics site? Copy the page&apos;s link (or the words), come back and tap Paste.</p>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={webSearch}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex h-10 items-center gap-1.5 rounded-lg border border-border px-3 font-semibold text-foreground hover:border-vocals"
-                >
-                  <ExternalLink /> Search the web
-                </a>
-                <a
-                  href={geniusSearch}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex h-10 items-center gap-1.5 rounded-lg border border-border px-3 font-semibold text-foreground hover:border-vocals"
-                >
-                  <ExternalLink /> Genius
-                </a>
-                <button onClick={() => void paste()} className="flex h-10 items-center gap-1.5 rounded-lg bg-vocals px-3 font-semibold text-white hover:opacity-90">
-                  <ClipboardPaste /> Paste lyrics
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
 
       {removed && (
         <div className="flex items-center gap-2 rounded-xl bg-surface-raised px-3 py-2 text-xs" role="status">
@@ -712,56 +647,55 @@ export default function LyricsPicker({ onPicked, onWrite, onAi, onBack }: { onPi
 
       {saved.length > 0 && (
         <section aria-label="Your lyrics" className="flex flex-col gap-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Your lyrics · {saved.length}</p>
-          {/* The ones for the song in the mix are first, marked. */}
-          <ul className="flex flex-col gap-1">
-            {saved.map((s) => {
-              const isActive = s.id === activeId;
-              const timed = isSynced(parseLyrics(s.text));
-              return (
-                <li key={s.id} className={`flex items-center gap-1 rounded-xl border ${isActive ? "border-vocals/60 bg-vocals/5" : "border-border bg-background/50"}`}>
-                  <button
-                    onClick={() => {
-                      if (!isActive) select(s.id);
-                      onPicked();
-                    }}
-                    className="flex min-w-0 flex-1 items-center gap-2 p-2 text-left"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span dir="auto" className="block truncate text-sm font-medium">
-                        {s.title || "Untitled"}
+          <button
+            onClick={() => setShowSaved((v) => !v)}
+            aria-expanded={savedOpen}
+            className="flex h-9 items-center gap-1.5 self-start rounded-lg px-1 text-xs font-semibold text-muted hover:text-foreground"
+          >
+            Your lyrics · {saved.length}
+            {saved.some(fits) && <span className="font-normal text-brand-strong">· {saved.filter(fits).length} for this song</span>}
+            <ChevronDown className={`h-4 w-4 transition-transform ${savedOpen ? "rotate-180" : ""}`} />
+          </button>
+          {savedOpen && (
+            <ul className="flex flex-col gap-1">
+              {saved.map((s) => {
+                const isActive = s.id === activeId;
+                const timed = isSynced(parseLyrics(s.text));
+                return (
+                  <li key={s.id} className={`flex items-center gap-1 rounded-xl border ${isActive ? "border-vocals/60 bg-vocals/5" : "border-border bg-background/50"}`}>
+                    <button onClick={() => openSaved(s)} className="flex min-w-0 flex-1 items-center gap-2 p-2 ps-3 text-left">
+                      <span className="min-w-0 flex-1">
+                        <span dir="auto" className="block truncate text-sm font-medium">
+                          {s.title || "Untitled"}
+                        </span>
+                        <span dir="auto" className="block truncate text-[11px] text-muted">
+                          {fits(s) && <span className="me-1 font-semibold text-brand-strong">This song ·</span>}
+                          {[s.artist, timed ? "Timed" : "Not timed"].filter(Boolean).join(" · ")}
+                        </span>
                       </span>
-                      <span dir="auto" className="block truncate text-[11px] text-muted">
-                        {fits(s) && <span className="me-1 font-semibold text-brand-strong">This song ·</span>}
-                        {[s.artist, timed ? "Timed" : "Not timed"].filter(Boolean).join(" · ")}
-                      </span>
-                    </span>
-                    {isActive ? (
-                      <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-vocals">
-                        <Check /> In use
-                      </span>
-                    ) : (
-                      <span className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-muted">Use</span>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => remove(s.id)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:text-danger"
-                    aria-label={`Delete “${s.title}”`}
-                    title="Delete — you can undo"
-                  >
-                    <Trash2 />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                      {isActive ? (
+                        <span className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-vocals">
+                          <Check className="h-4 w-4" /> In use
+                        </span>
+                      ) : (
+                        <span className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-muted">Use</span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => remove(s.id)}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted hover:text-danger"
+                      aria-label={`Delete “${s.title}”`}
+                      title="Delete — you can undo"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
       )}
-
-      <p className="text-[11px] text-muted/80">
-        Timed lyrics from LRCLIB, an open lyrics library; words from Genius, Iranian music sites, or any lyrics page you link. Files: .lrc, .srt, .vtt, .txt.
-      </p>
     </div>
   );
 }
