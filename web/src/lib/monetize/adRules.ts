@@ -14,7 +14,7 @@
 //   per ~20 minutes of listening. Never for the music's own makers.
 
 import { MICROS } from "./policy";
-import { DEFAULTS, type AppSettings } from "../settings/registry";
+import { DEFAULTS, type AppSettings } from "../settings/defaults";
 
 /** The audio-ad rules (Admin → Settings → Audio ads). */
 export type AudioRules = AppSettings["audio"];

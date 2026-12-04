@@ -5,7 +5,7 @@
 // one plan and everyone has everything — as before plans existed. Pure (no
 // database), so the server, the pages and the tests share it.
 
-import type { AppSettings } from "./settings/registry";
+import type { AppSettings } from "./settings/defaults";
 
 export type Plan = "free" | "plus";
 export type Period = "month" | "year";

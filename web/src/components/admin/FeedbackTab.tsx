@@ -312,6 +312,18 @@ export default function FeedbackTab({ onOpenUser }: { onOpenUser?: (id: string) 
           <button type="button" onClick={() => download(`remixt-problems-${today()}.json`, JSON.stringify({ exported: new Date().toISOString(), scope, problems: sorted, feedback }, null, 2), "application/json")} className="rounded-lg border border-border px-2.5 py-1 hover:bg-surface-hover">
             Download .json
           </button>
+          {sorted.some((p) => !p.fixed_at) && (
+            <button
+              type="button"
+              onClick={() => {
+                const keys = sorted.filter((p) => !p.fixed_at).map((p) => p.key);
+                if (window.confirm(`Mark these ${keys.length} problems fixed? Any that happens again comes back on its own.`)) void act({ action: "fixedMany", keys });
+              }}
+              className="rounded-lg border border-border px-2.5 py-1 hover:bg-surface-hover"
+            >
+              Mark all shown fixed
+            </button>
+          )}
         </div>
         <div className="mt-3 overflow-x-auto rounded-xl border border-border">
           <table className="w-full min-w-[760px] text-sm">

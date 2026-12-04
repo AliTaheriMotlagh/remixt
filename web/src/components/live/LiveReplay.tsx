@@ -13,7 +13,7 @@ import { useStudioStore } from "@/lib/client/studioStore";
 import type { LiveStream, Recap as RecapData } from "@/lib/live";
 import { indexAt, type Replay } from "@/lib/liveReplay";
 import type { FollowState } from "@/lib/social";
-import { LiveBadge } from "./LiveRoom";
+import { LiveBadge } from "./LiveBadge";
 import Recap from "./Recap";
 import { ReactionLayer, type ReactionLayerHandle } from "./Reactions";
 import ReadOnlyStudio, { type StudioActivity } from "./ReadOnlyStudio";

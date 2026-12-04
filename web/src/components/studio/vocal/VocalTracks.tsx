@@ -603,11 +603,11 @@ export default function VocalTracks() {
             <ScrollText /> Lyrics
           </button>
         )}
-        <button onClick={() => setZoom(ZOOMS[Math.max(0, at - 1)])} disabled={at <= 0} className={tool} aria-label="Zoom out">
+        <button data-repeat onClick={() => setZoom(ZOOMS[Math.max(0, at - 1)])} disabled={at <= 0} className={tool} aria-label="Zoom out">
           <ZoomOut />
         </button>
         <span className="w-9 text-center text-[11px] tabular-nums text-muted">{zoom}×</span>
-        <button onClick={() => setZoom(ZOOMS[Math.min(ZOOMS.length - 1, at + 1)])} disabled={at >= ZOOMS.length - 1} className={tool} aria-label="Zoom in">
+        <button data-repeat onClick={() => setZoom(ZOOMS[Math.min(ZOOMS.length - 1, at + 1)])} disabled={at >= ZOOMS.length - 1} className={tool} aria-label="Zoom in">
           <ZoomIn />
         </button>
         <button onClick={() => useStudioView.getState().showLibrary()} className={tool} title="Add a beat, a vocal or a whole song">

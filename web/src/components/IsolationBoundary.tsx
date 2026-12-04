@@ -10,19 +10,9 @@
 // on fewer cores, an ad spot shows Remixt's own ad instead of a network's.
 
 import { useEffect } from "react";
-import { isPageNavigation } from "@/lib/client/navigation";
+import { isPageNavigation, loadedAs } from "@/lib/client/navigation";
 import { workInProgress } from "@/lib/client/leaveGuard";
 import { crossesIsolation } from "@/lib/isolation";
-
-/** The path this document was loaded as (client-side moves don't change its headers). */
-function loadedAs(): string {
-  const entry = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
-  try {
-    return new URL(entry?.name || location.href).pathname;
-  } catch {
-    return location.pathname;
-  }
-}
 
 export default function IsolationBoundary() {
   useEffect(() => {

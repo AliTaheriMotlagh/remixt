@@ -24,6 +24,13 @@ export default function NavProgress() {
   };
 
   useEffect(() => {
+    // A full page load is under way (Studio, upload… — IsolationBoundary): the browser is waiting for the
+    // server, however long that takes, and the bar should keep saying so.
+    let leaving = false;
+    const onLeave = () => (leaving = true);
+    const onBack = () => (leaving = false);
+    addEventListener("beforeunload", onLeave);
+    addEventListener("pageshow", onBack);
     function onClick(event: MouseEvent) {
       const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
       if (!anchor) return;
@@ -42,7 +49,13 @@ export default function NavProgress() {
       );
       // Never stuck: a navigation that didn't happen (a link whose own handler
       // cancelled it, an error) lets go.
-      timers.current.push(setTimeout(() => setState("idle"), 10_000));
+      const started = Date.now();
+      const letGo = () => {
+        // At most a minute: a "Leave this page?" answered with Stay also looks like leaving.
+        if (leaving && document.visibilityState === "visible" && Date.now() - started < 60_000) timers.current.push(setTimeout(letGo, 5_000));
+        else setState("idle");
+      };
+      timers.current.push(setTimeout(letGo, 10_000));
     }
     // Capture phase: next/link cancels the browser's own navigation
     // (preventDefault) to route itself, so by the bubble phase every link
@@ -50,6 +63,8 @@ export default function NavProgress() {
     document.addEventListener("click", onClick, true);
     return () => {
       document.removeEventListener("click", onClick, true);
+      removeEventListener("beforeunload", onLeave);
+      removeEventListener("pageshow", onBack);
       clear();
     };
   }, []);

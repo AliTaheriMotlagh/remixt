@@ -10,7 +10,7 @@ import { resetHistory } from "@/lib/client/studioHistory";
 import { useStudioStore } from "@/lib/client/studioStore";
 import type { ChatMode, LiveStream, Recap as RecapData } from "@/lib/live";
 import { TITLE_MAX } from "@/lib/liveShared";
-import { LiveBadge } from "./LiveRoom";
+import { LiveBadge } from "./LiveBadge";
 import PartyStage from "./PartyStage";
 import { useCrowd, useHostParty } from "./useHostParty";
 import LiveChat from "./LiveChat";

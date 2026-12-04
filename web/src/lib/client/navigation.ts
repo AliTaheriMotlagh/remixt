@@ -34,3 +34,17 @@ export function safeNext(search: string, fallback: string): string {
   if (next.startsWith("/api/")) return fallback;
   return next;
 }
+
+/**
+ * The path this document was loaded as. Client-side moves keep the first
+ * page's headers (isolation), so going to an isolated page or out of one is a
+ * full page load (components/IsolationBoundary.tsx). Browser only.
+ */
+export function loadedAs(): string {
+  const entry = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+  try {
+    return new URL(entry?.name || location.href).pathname;
+  } catch {
+    return location.pathname;
+  }
+}

@@ -6,7 +6,7 @@
 // a component rendered outside the layout, they're the defaults.
 
 import { createContext, useContext } from "react";
-import { DEFAULTS, publicSettings, type PublicSettings } from "@/lib/settings/registry";
+import { DEFAULTS, publicSettings, type PublicSettings } from "@/lib/settings/defaults";
 import type { Plan } from "@/lib/plans";
 
 const SettingsContext = createContext<PublicSettings>(publicSettings(DEFAULTS));

@@ -9,7 +9,7 @@ import FeedbackDialog from "@/components/FeedbackDialog";
 import AnalyticsBeacon from "@/components/AnalyticsBeacon";
 import MobileTabBar from "@/components/MobileTabBar";
 import PreviewBar from "@/components/PreviewBar";
-import SplitterStatus from "@/components/SplitterStatus";
+import LazyActivity from "@/components/LazyActivity";
 import PresenceHeartbeat from "@/components/PresenceHeartbeat";
 import InstallPrompt from "@/components/InstallPrompt";
 import UpdatePrompt from "@/components/UpdatePrompt";
@@ -17,7 +17,6 @@ import ConnectionNotice from "@/components/ConnectionNotice";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import { mailReady } from "@/lib/mail";
 import { planFor } from "@/lib/billing/store";
-import { BackgroundActivity } from "@/components/UploadActivity";
 import FooterGate from "@/components/FooterGate";
 import SiteFooter from "@/components/SiteFooter";
 import { getCurrentUser } from "@/lib/auth";
@@ -148,8 +147,7 @@ export default async function RootLayout({
         <InstallPrompt />
         <UpdatePrompt />
         <ConnectionNotice />
-        <SplitterStatus signedIn={!!user} />
-        <BackgroundActivity signedIn={!!user} userId={user?.id ?? null} />
+        <LazyActivity signedIn={!!user} userId={user?.id ?? null} />
         <FeedbackDialog signedIn={!!user} />
         <MobileTabBar user={user} isAdmin={isAdmin(user)} />
         </SettingsProvider>

@@ -18,7 +18,7 @@
 // Money is counted in micros: 1 USD = 1,000,000. Whole numbers only, so
 // sums are exact.
 
-import { DEFAULTS, type AppSettings, type Split } from "../settings/registry";
+import { DEFAULTS, type AppSettings, type Split } from "../settings/defaults";
 
 export const MICROS = 1_000_000;
 
@@ -27,7 +27,7 @@ export type Placement = "site" | "remix" | "radio" | "promote";
 export const PLACEMENTS: readonly Placement[] = ["site", "remix", "radio", "promote"];
 
 /** Shares of an ad's money, in basis points (10,000 = all of it). */
-export type { Split } from "../settings/registry";
+export type { Split } from "../settings/defaults";
 
 /** The share rules (Admin → Settings → Who gets what). */
 export type ShareRules = AppSettings["shares"];

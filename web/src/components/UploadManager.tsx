@@ -102,6 +102,7 @@ export default function UploadManager({ youtubeImport }: { youtubeImport: boolea
   // can't be downloaded from (Spotify, Apple Music — or YouTube, which
   // blocks the server), the same song is found elsewhere (lib/linkImport.ts).
   const links = useMemo(() => splitLinks(link), [link]);
+  const rightsRef = useRef<HTMLInputElement>(null);
 
   const fetchTracks = useCallback(async () => {
     const res = await fetch("/api/tracks").catch(() => null);
@@ -143,6 +144,9 @@ export default function UploadManager({ youtubeImport }: { youtubeImport: boolea
   function confirmRights() {
     if (rights) return true;
     setUploadError("Tick the box to confirm you have the right to share these songs first.");
+    // The box is at the top: on a phone it's often scrolled away, and the click looked like it did nothing.
+    rightsRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    rightsRef.current?.focus({ preventScroll: true });
     return false;
   }
 
@@ -182,6 +186,7 @@ export default function UploadManager({ youtubeImport }: { youtubeImport: boolea
       {queueMode && <QueueNotice onTryAnyway={() => setTryAnyway(true)} />}
       <label className="mb-4 flex items-start gap-2.5 rounded-xl border border-border bg-surface p-3 text-sm">
         <input
+          ref={rightsRef}
           type="checkbox"
           checked={rights}
           onChange={(e) => {
@@ -319,6 +324,12 @@ export default function UploadManager({ youtubeImport }: { youtubeImport: boolea
               : "Get song"}
         </button>
       </form>
+      {/* Right under the button that caused it, so a press never looks like it did nothing. */}
+      {uploadError && (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          <PlusText text={uploadError} />
+        </p>
+      )}
       <p className="mt-2 text-xs text-muted">
         Paste one link or several at once — SoundCloud, Bandcamp, Vimeo, a direct MP3 link, a song&apos;s page on an Iranian music site
         (beatmastering.ir, rozmusic, upmusics… — its MP3 is found on the page) and many more sites.
@@ -326,7 +337,6 @@ export default function UploadManager({ youtubeImport }: { youtubeImport: boolea
           ? " YouTube works too."
           : " For YouTube, Spotify, Apple Music and other streaming links, the same song is looked up on SoundCloud — check it's the right one."}
       </p>
-      {uploadError && <p className="mt-3 text-sm text-danger"><PlusText text={uploadError} /></p>}
 
       <UploadList />
 

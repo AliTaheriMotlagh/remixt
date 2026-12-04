@@ -11,7 +11,7 @@
 // the pages by their network views, then each page's part by the same shares
 // as any ad (artists, remixers, uploaders, miners, Remixt).
 
-import type { AppSettings } from "../settings/registry";
+import type { AppSettings } from "../settings/defaults";
 import { allocate } from "./policy";
 
 export type NetworkSettings = Omit<AppSettings["network"], "adsTxt"> & { adsTxt?: string };

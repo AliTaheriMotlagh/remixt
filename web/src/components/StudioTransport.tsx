@@ -503,15 +503,19 @@ export default function StudioTransport({
           project: projectToPayload(state),
         }),
       });
-      const data = await res.json();
+      // A gateway's error page (the server waking up, a proxy) isn't JSON.
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setSaveError(data.error ?? "Could not save remix");
+        setSaveError(data.error ?? (res.status >= 500 ? "Remixt didn't answer just now — your remix is still here. Save again in a moment." : "Could not save remix"));
         return;
       }
       setSavedId(data.id);
       if (data.waitingFor?.length) setSaveNote(data.message ?? "Saved privately — waiting for the songs' owners to agree.");
       // It's on the server now; the local copy is only for unsaved work.
       markDraftClean({ discard: true });
+    } catch {
+      // The connection dropped on the way. Not retried by itself: the first try may have arrived.
+      setSaveError("Couldn't reach Remixt — your remix is still here. Check your connection and save again.");
     } finally {
       setSaving(false);
     }

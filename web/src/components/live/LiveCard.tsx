@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Eye, Headphones } from "lucide-react";
 import { coverUrl } from "@/lib/cover";
 import type { LiveStream } from "@/lib/live";
-import { LiveBadge } from "./LiveRoom";
+import { LiveBadge } from "./LiveBadge";
 
 function when(stream: LiveStream) {
   if (stream.status === "scheduled" && stream.scheduled_at) {

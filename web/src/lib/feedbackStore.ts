@@ -199,3 +199,10 @@ export async function setProblemFixed(key: string, fixed: boolean) {
   await ensureFeedbackSchema();
   await sql`UPDATE problems SET fixed_at = ${fixed ? new Date() : null} WHERE key = ${key}`;
 }
+
+/** Many at once (Admin → "Mark all shown fixed"); one that's already fixed keeps its date. */
+export async function setProblemsFixed(keys: string[]) {
+  if (!keys.length) return;
+  await ensureFeedbackSchema();
+  await sql`UPDATE problems SET fixed_at = now() WHERE key = ANY(${keys}) AND fixed_at IS NULL`;
+}

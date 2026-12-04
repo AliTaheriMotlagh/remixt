@@ -3,7 +3,7 @@ import { UNCLAIMED_NOTE } from "@/lib/monetize/howText";
 import { MICROS, SITE_SPLIT, type Split } from "@/lib/monetize/policy";
 import { persianNumber } from "@/lib/monetize/adRules";
 import type { Lang } from "@/lib/monetize/moneyText";
-import type { PublicSettings } from "@/lib/settings/registry";
+import type { PublicSettings } from "@/lib/settings/defaults";
 
 // The rules, drawn from the owner's settings (Admin → Settings) that the
 // ledger itself uses, so this page can't promise something the money doesn't do.

@@ -7,7 +7,7 @@
 // and stores it with the job) and the page (which explains the rules), so
 // the two never disagree. No server-only imports here.
 
-import { DEFAULTS, type AppSettings } from "./settings/registry";
+import { DEFAULTS, type AppSettings } from "./settings/defaults";
 
 /**
  * The rewards (Admin → Settings → Mining rewards): XP for every song split

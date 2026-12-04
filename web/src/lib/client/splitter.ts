@@ -8,6 +8,7 @@ import { upload, type Send, type UploadTarget } from "./directUpload";
 import { fetchInSlices } from "./stemFetch";
 import { SPLITTER_MODEL_URL } from "../modelMirror";
 import { isConstrainedDevice } from "./device";
+import { pause } from "./connection";
 import {
   STEM_BITRATES,
   type SplitOutput,
@@ -133,6 +134,8 @@ class Splitter {
 
     this.ready = new Promise<void>((resolve, reject) => {
       let started = false;
+      // Times the worker's own code didn't arrive (the connection dropped): tried again as it was.
+      let reloads = 0;
       const spawn = (singleThread: boolean) => {
         const worker = new Worker(new URL("./splitter.worker.ts", import.meta.url), {
           type: "module",
@@ -196,6 +199,15 @@ class Splitter {
           // Shown and reported here; don't let it surface again as a page error.
           event.preventDefault();
           clearTimeout(stuck);
+          // The worker's own code didn't download (a phone between networks, a VPN reconnecting):
+          // nothing to do with cores, so going to one core wouldn't help — the same, again, once the
+          // line is back. Only told to the owner if it still fails after that.
+          if (!started && codeDidntArrive(event) && reloads < 3) {
+            reloads++;
+            worker.terminate();
+            void pause(2_000 * reloads).then(() => this.worker === worker && spawn(singleThread));
+            return;
+          }
           // Something the worker couldn't load while starting — most often
           // one of ONNX Runtime's thread workers. One core is slower but
           // needs none of them, and the model is in Cache Storage by now.
@@ -335,6 +347,11 @@ class Splitter {
       );
     }).finally(() => signal?.removeEventListener("abort", cancel));
   }
+}
+
+/** A worker that failed because a script it needed didn't download (importScripts, a chunk). */
+function codeDidntArrive(event: ErrorEvent): boolean {
+  return /importScripts|failed to load|NetworkError|Failed to fetch|Load failed|ChunkLoadError/i.test(event.message || "");
 }
 
 /**

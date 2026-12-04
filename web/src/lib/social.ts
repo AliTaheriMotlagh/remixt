@@ -1,7 +1,7 @@
 import sql from "./db";
 import { ensureRemixStats } from "./models";
 import { ensureSchema } from "./schema";
-import { DEFAULTS } from "./settings/registry";
+import { DEFAULTS } from "./settings/defaults";
 import { ensureSplitQueueSchema } from "./splitQueue";
 import type { IconName } from "@/components/Icon";
 

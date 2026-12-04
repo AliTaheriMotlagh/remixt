@@ -497,6 +497,8 @@ function Ruler({ span, pxPerSecond, contentRef }: { span: number; pxPerSecond: n
         if (lastPointerType === "touch") return;
         openMenu(e.clientX, e.clientY, rulerMenu(timeAt(e.clientX, false)), "Timeline");
       }}
+      // Clicked again and again on purpose: each click moves the playhead.
+      data-repeat
       className={`relative ${RULER_H} cursor-pointer touch-pan-y border-b border-border bg-surface-raised/60`}
       title="Click to move the playhead · drag to set a loop · right-click for more"
     >
@@ -1052,7 +1054,7 @@ export default function Arrangement() {
       <div className="flex items-center gap-1 border-b border-border px-1.5 py-1">
         <SelectionBar />
         <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-border pl-1.5">
-          <button onClick={() => zoomTo(zoom / 1.6)} disabled={zoom <= 1} className={zoomButton} aria-label="Zoom out" title="Zoom out (⌘/Ctrl-scroll or pinch)">
+          <button data-repeat onClick={() => zoomTo(zoom / 1.6)} disabled={zoom <= 1} className={zoomButton} aria-label="Zoom out" title="Zoom out (⌘/Ctrl-scroll or pinch)">
             <ZoomOut />
           </button>
           <button
@@ -1063,7 +1065,7 @@ export default function Arrangement() {
           >
             {zoom <= 1 ? "fit" : `${zoom.toFixed(zoom < 10 ? 1 : 0)}×`}
           </button>
-          <button onClick={() => zoomTo(zoom * 1.6)} disabled={zoom >= MAX_ZOOM} className={zoomButton} aria-label="Zoom in" title="Zoom in (⌘/Ctrl-scroll or pinch)">
+          <button data-repeat onClick={() => zoomTo(zoom * 1.6)} disabled={zoom >= MAX_ZOOM} className={zoomButton} aria-label="Zoom in" title="Zoom in (⌘/Ctrl-scroll or pinch)">
             <ZoomIn />
           </button>
         </div>

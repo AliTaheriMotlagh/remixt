@@ -66,3 +66,15 @@ export function pause(ms: number, signal?: AbortSignal): Promise<void> {
     if (!isOffline()) timer = setTimeout(done, ms);
   });
 }
+
+/**
+ * The connection dropped while the page (or a piece of its code) was on its
+ * way: Safari says "Load failed", Chrome "Failed to fetch", Firefox
+ * "NetworkError…", and a code piece that didn't arrive "ChunkLoadError" /
+ * "Failed to load chunk". Nothing on the page is broken; it needs asking again.
+ */
+export function isConnectionError(error: unknown): boolean {
+  const e = error as { name?: string; message?: string } | null;
+  const text = `${e?.name ?? ""}: ${e?.message ?? ""}`;
+  return /Load failed|Failed to fetch|NetworkError|network error|ChunkLoadError|Failed to load chunk|Loading chunk .* failed|Importing a module script failed|error loading dynamically imported module/i.test(text);
+}

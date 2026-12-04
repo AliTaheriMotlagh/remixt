@@ -25,24 +25,11 @@ import { describeMixChanges } from "@/lib/client/liveStudioDiff";
 import { useDjFollower } from "@/lib/client/dj/djLiveFollow";
 import { djDeckPosition, djOnAir } from "@/lib/liveDj";
 import LiveDjDecks from "./LiveDjDecks";
+import { LiveBadge } from "./LiveBadge";
+
+export { LiveBadge };
 
 const VOLUME_KEY = "remixt_live_volume";
-
-export function LiveBadge({ status }: { status: LiveStream["status"] | "away" }) {
-  if (status === "live")
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded bg-danger px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
-        <span className="live-dot h-1.5 w-1.5 rounded-full bg-white" /> Live
-      </span>
-    );
-  if (status === "away")
-    return <span className="rounded bg-drums/90 px-1.5 py-0.5 text-[11px] font-bold uppercase text-black">Back soon</span>;
-  return (
-    <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-muted">
-      {status === "scheduled" ? "Upcoming" : "Ended"}
-    </span>
-  );
-}
 
 /** Counts down to a start time. */
 function Countdown({ to }: { to: string }) {

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "./IntentLink";
 import { ArrowRight, BookOpen, Radio, Sparkles, Wand2 } from "lucide-react";
 import RemixtMark from "@/components/RemixtMark";
 import { SITE_CREATOR, SITE_NAME, SITE_TAGLINE } from "@/lib/site";

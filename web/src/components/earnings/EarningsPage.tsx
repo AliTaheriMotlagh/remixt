@@ -5,7 +5,7 @@ import HowEarningWorks, { earningFaq } from "./HowEarningWorks";
 import { JsonLd, breadcrumbJsonLd, faqJsonLd } from "@/lib/seo";
 import type { Lang } from "@/lib/monetize/moneyText";
 import { getSettings } from "@/lib/settings/server";
-import { publicSettings } from "@/lib/settings/registry";
+import { publicSettings } from "@/lib/settings/defaults";
 
 // /earnings and /fa/earnings: a member's dashboard, or (signed out) the
 // public page explaining how ads pay the people behind the music.

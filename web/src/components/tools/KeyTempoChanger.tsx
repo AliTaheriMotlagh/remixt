@@ -11,7 +11,6 @@ import { Download, Loader2, Pause, Play, RotateCcw, Upload, Wand2 } from "lucide
 import { analyzeMono, ANALYSIS_RATE, refineTempo } from "@/lib/client/analysis";
 import { trackEvent } from "@/lib/client/analytics";
 import { encodeWav } from "@/lib/client/mixdown";
-import { encodeMp3 } from "@/lib/client/mp3";
 import { camelotCode, keyLabel, transposeKey, type MusicalKey } from "@/lib/client/musicKey";
 import { renderPitchTempo } from "@/lib/client/pitchTempo";
 import type { ToolLocale } from "@/lib/tools";
@@ -242,7 +241,7 @@ export default function KeyTempoChanger({ locale }: { locale: ToolLocale }) {
                   onClick={async () => {
                     setBusy("mp3");
                     try {
-                      save(await encodeMp3(result.buffer), `${label}.mp3`);
+                      save(await (await import("@/lib/client/mp3")).encodeMp3(result.buffer), `${label}.mp3`);
                     } finally {
                       setBusy(null);
                     }

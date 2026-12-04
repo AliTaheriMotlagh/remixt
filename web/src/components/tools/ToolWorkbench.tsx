@@ -14,7 +14,6 @@ import Waveform from "@/components/Waveform";
 import { splitSong, isConstrainedDevice, useSplitter, type UploadStage } from "@/lib/client/splitter";
 import { encodeWavGently } from "@/lib/client/mixdown";
 import { trackEvent } from "@/lib/client/analytics";
-import { uploads } from "@/lib/client/uploads";
 import { downloadName, mashupRate, PART_TEXT, shownParts, signInLinks, WB_TEXT, workbenchFor, workflowFor, type Part } from "@/lib/toolWorkbench";
 import type { ToolLocale } from "@/lib/tools";
 
@@ -386,8 +385,11 @@ function PhoneQueue({
   const [sent, setSent] = useState<string[]>([]);
   const [refused, setRefused] = useState(false);
   const links = signInLinks(path);
-  function send(files: File[]) {
+  async function send(files: File[]) {
     if (!files.length) return;
+    // Loaded only now: the uploads bring the split queue, the MP3 encoder and the Studio's store
+    // (~150 kB compressed) that every visitor to a tool page downloaded before picking anything.
+    const { uploads } = await import("@/lib/client/uploads");
     // Private: a tool page never asked whether to publish it (it can be shared from the library later).
     const result = uploads.addFiles(files, { tags: [], mode: "queue", keepPrivate: true });
     setRefused(result.added === 0 && result.duplicates.length === 0);
@@ -416,7 +418,7 @@ function PhoneQueue({
             onChange={(e) => {
               const files = [...(e.target.files ?? [])];
               e.target.value = "";
-              send(files);
+              void send(files);
             }}
           />
           <button
