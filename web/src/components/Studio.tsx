@@ -31,7 +31,7 @@ import { audioEngine } from "@/lib/client/audioEngine";
 import { renderMixWav } from "@/lib/client/mixdown";
 import { detectMissingKeys, listenForBeats } from "@/lib/client/autoMatch";
 import { laneFromApi, projectFromApi, type RemixLaneApi } from "@/lib/client/remixLanes";
-import { useStudioStore } from "@/lib/client/studioStore";
+import { isOpenAlready, useStudioStore } from "@/lib/client/studioStore";
 import { useStudioView } from "@/lib/client/studioView";
 import { useLyricsFollowVocals } from "@/lib/client/lyricsFollow";
 import { useNewSongSheet } from "@/lib/client/newSongSheet";
@@ -303,6 +303,8 @@ export default function Studio({ user }: { user: User | null }) {
 
   useEffect(() => {
     if (!remixId) return;
+    // Just saved as new here: the address follows it, but it's already open — with its undo steps.
+    if (isOpenAlready(remixId)) return;
     let cancelled = false;
     async function load() {
       setLoadingRemix(true);
@@ -313,7 +315,16 @@ export default function Studio({ user }: { user: User | null }) {
         loadRemix(
           (data.lanes as RemixLaneApi[]).map(laneFromApi),
           projectFromApi(data.remix),
-          data.remix ? { id: data.remix.id, title: data.remix.title, cover: coverUrl(data.remix.id, data.remix.cover_key) } : null
+          data.remix
+            ? {
+                id: data.remix.id,
+                title: data.remix.title,
+                cover: coverUrl(data.remix.id, data.remix.cover_key),
+                ownerId: data.remix.owner_id,
+                published: !!data.remix.published,
+                tags: Array.isArray(data.remix.tags) ? data.remix.tags : [],
+              }
+            : null
         );
         // A different project: nothing to undo back into, and nothing unsaved.
         resetHistory();
@@ -378,7 +389,11 @@ export default function Studio({ user }: { user: User | null }) {
                 <Flag /> Challenge: “{challenge.title}” — publish to enter
               </>
             ) : remixTitle ? (
-              `Remixing “${remixTitle}” — changes save as a new remix`
+              sourceRemix?.ownerId && sourceRemix.ownerId === user?.id ? (
+                `Editing your remix “${remixTitle}” — Save updates it`
+              ) : (
+                `Remixing “${remixTitle}” — changes save as a new remix`
+              )
             ) : (
               "Remix every line of a song — vocals, drums, bass and melody — over any other."
             )}

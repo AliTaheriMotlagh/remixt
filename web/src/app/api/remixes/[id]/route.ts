@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { blockedMessage, blockedSongsInRemix } from "@/lib/monetize/adStore";
+import { blockedMessage, blockedSongs, blockedSongsInRemix } from "@/lib/monetize/adStore";
+import { randomUUID } from "crypto";
+import { replaceSchema } from "@/lib/remixPayload";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdmin } from "@/lib/admin";
@@ -112,6 +114,87 @@ export async function PATCH(
   }
 
   return NextResponse.json({ ok: true, published: published ?? remix.published });
+}
+
+/**
+ * Saving over a remix from the Studio — its owner only: its title, tags,
+ * whether it's public, its lanes and its mix settings, all replaced at once.
+ * Its page, link, likes, plays and comments stay. Publishing it goes through
+ * the same checks as a new remix: songs whose artist blocks public remixes,
+ * private songs whose owners haven't agreed, an email not confirmed yet.
+ */
+export async function PUT(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+
+  await ensureSchema();
+  const [remix] = await sql<{ owner_id: string; published: boolean }[]>`
+    SELECT owner_id, published FROM remixes WHERE id = ${id}
+  `;
+  if (!remix) return NextResponse.json({ error: "This remix is gone — save it as a new one" }, { status: 404 });
+  if (remix.owner_id !== user.id) return NextResponse.json({ error: "Only its maker can change this remix — save it as a new one" }, { status: 403 });
+
+  const parsed = replaceSchema.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, { status: 400 });
+  }
+  const { title, published, lanes, project } = parsed.data;
+  const tags = normaliseTags(parsed.data.tags);
+
+  const stemIds = lanes.map((l) => l.stemId);
+  const found = await sql<{ id: string }[]>`SELECT id FROM stems WHERE id IN ${sql(stemIds)}`;
+  if (found.length !== new Set(stemIds).size) {
+    return NextResponse.json({ error: "One or more stems no longer exist" }, { status: 400 });
+  }
+
+  const heard = lanes.filter((l) => !l.muted).map((l) => l.stemId);
+  if (published) {
+    const blocked = await blockedSongs(heard);
+    if (blocked.length) return NextResponse.json({ error: blockedMessage(blocked), blocked }, { status: 409 });
+  }
+  // Someone else's private song newly in it: kept private, and its owner asked (lib/publishConsent.ts).
+  const waiting = published ? await stillWaiting(id, user.id, heard) : [];
+  const unconfirmed = published && !remix.published ? await needsVerifiedEmail(user.id) : null;
+  const publishNow = published && waiting.length === 0 && !unconfirmed;
+
+  await sql.begin(async (tx) => {
+    await tx`
+      UPDATE remixes SET title = ${title}, published = ${publishNow}, project_json = ${JSON.stringify(project)},
+             tags = ${tags}, updated_at = now()
+      WHERE id = ${id}
+    `;
+    await tx`DELETE FROM remix_lanes WHERE remix_id = ${id}`;
+    for (const [index, lane] of lanes.entries()) {
+      await tx`
+        INSERT INTO remix_lanes
+          (id, remix_id, stem_id, lane_order, volume, muted, offset_seconds,
+           pitch_semitones, tempo_ratio, settings_json)
+        VALUES
+          (${randomUUID()}, ${id}, ${lane.stemId}, ${index}, ${lane.volume},
+           ${lane.muted}, ${lane.offsetSeconds}, ${lane.pitchSemitones}, ${lane.tempoRatio},
+           ${JSON.stringify(lane.settings ?? {})})
+      `;
+    }
+  });
+
+  if (waiting.length) {
+    const declined = waiting.some((w) => w.status === "declined");
+    if (!declined) await askToPublish(id, user.id, waiting);
+    return NextResponse.json({ id, published: false, waitingFor: waiting, message: waitingMessage(declined ? waiting : waiting.map((w) => ({ ...w, status: "asked" as const }))) });
+  }
+  if (publishNow && !remix.published) {
+    await sql`UPDATE remixes SET publish_requested = false WHERE id = ${id}`.catch(() => {});
+    trackServer("publish", user.id, { what: "remix" });
+    await notifyRemixCreated(id, user.id).catch(() => {});
+  }
+  if (unconfirmed) {
+    return NextResponse.json({ id, published: false, verifyEmail: true, message: "Saved as a draft — confirm your email (we sent you a link), then publish it from its page" });
+  }
+  return NextResponse.json({ id, published: publishNow });
 }
 
 export async function DELETE(

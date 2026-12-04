@@ -28,7 +28,7 @@ import { exportMixdown, getExportFormat, setExportFormat, type ExportFormat } fr
 import { useExportJob } from "@/lib/client/exportJob";
 import { camelotCode, keyLabel } from "@/lib/client/musicKey";
 import { lanesToPayload, projectToPayload } from "@/lib/client/remixLanes";
-import { GRID_CHOICES, beatLength, effectiveKey, keyReference, useStudioStore } from "@/lib/client/studioStore";
+import { GRID_CHOICES, beatLength, effectiveKey, keyReference, rememberSavedHere, useStudioStore } from "@/lib/client/studioStore";
 import MasterPanel, { isMastered } from "./studio/MasterPanel";
 import { redo, startNewStep, undo, useStudioHistory } from "@/lib/client/studioHistory";
 import { markDraftClean } from "@/lib/client/studioDraft";
@@ -406,6 +406,23 @@ export default function StudioTransport({
   // Saved, but publishing waits for the owners of private songs in it to agree (lib/publishConsent.ts).
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  // The remix open is yours (or was just saved here): Save updates it, rather than making a copy.
+  const sourceRemix = useStudioStore((s) => s.sourceRemix);
+  const ownRemix = !!user && !!sourceRemix?.ownerId && sourceRemix.ownerId === user.id ? sourceRemix : null;
+  // The form starts from the remix open: its own name, tags and whether it's public when it's yours; "… (remix)" when it's someone else's.
+  const sourceKey = sourceRemix ? `${sourceRemix.id}:${sourceRemix.ownerId ?? ""}` : "";
+  useEffect(() => {
+    if (!sourceRemix) return;
+    /* eslint-disable react-hooks/set-state-in-effect -- the form follows the remix that's opened */
+    if (ownRemix) {
+      setTitle(ownRemix.title);
+      setTags(ownRemix.tags ?? []);
+      setPublish(ownRemix.published ?? true);
+    } else if (defaultTitle) setTitle((t) => t || defaultTitle);
+    setSavedId(null);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for another remix
+  }, [sourceKey]);
   const exporting = useExportJob((j) => j.progress !== null);
   const runExport = useExportJob((j) => j.run);
   // Read after mount: the server has no idea what this browser picked.
@@ -476,7 +493,8 @@ export default function StudioTransport({
     );
   }
 
-  async function handleSave() {
+  /** `asNew`: a new remix even when the one open is yours (Save as new). */
+  async function handleSave({ asNew = false }: { asNew?: boolean } = {}) {
     if (!user) {
       router.push("/login?next=/studio");
       return;
@@ -488,17 +506,18 @@ export default function StudioTransport({
     setSaving(true);
     setSaveError(null);
     setSaveNote(null);
+    setSavedId(null);
+    const over = asNew ? null : ownRemix;
     try {
       const state = useStudioStore.getState();
-      const res = await fetch("/api/remixes", {
-        method: "POST",
+      const res = await fetch(over ? `/api/remixes/${over.id}` : "/api/remixes", {
+        method: over ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: title.trim(),
           published: publish,
           tags,
-          parentId: state.sourceRemix?.id ?? null,
-          challengeId: state.challenge?.id ?? null,
+          ...(over ? {} : { parentId: state.sourceRemix?.id ?? null, challengeId: state.challenge?.id ?? null }),
           lanes: lanesToPayload(lanes),
           project: projectToPayload(state),
         }),
@@ -510,7 +529,18 @@ export default function StudioTransport({
         return;
       }
       setSavedId(data.id);
-      if (data.waitingFor?.length) setSaveNote(data.message ?? "Saved privately — waiting for the songs' owners to agree.");
+      if (data.waitingFor?.length || data.verifyEmail) setSaveNote(data.message ?? "Saved privately — waiting for the songs' owners to agree.");
+      // From now on the Studio is editing this remix: Save updates it, and a reload opens it.
+      const now = { id: data.id as string, title: title.trim(), ownerId: user.id, published: !!data.published, tags, cover: over?.cover ?? null };
+      useStudioStore.setState({ sourceRemix: now });
+      if (!over) {
+        rememberSavedHere(now.id);
+        const url = new URL(window.location.href);
+        url.searchParams.set("remix", now.id);
+        url.searchParams.delete("stems");
+        url.searchParams.delete("challenge");
+        window.history.replaceState(window.history.state, "", url);
+      }
       // It's on the server now; the local copy is only for unsaved work.
       markDraftClean({ discard: true });
     } catch {
@@ -844,7 +874,7 @@ export default function StudioTransport({
             className="h-9 rounded-lg bg-foreground px-3 text-xs font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-40"
           >
             <span className="lg:hidden">Save</span>
-            <span className="hidden lg:inline">{remixId ? "Save as new" : "Save remix"}</span>
+            <span className="hidden lg:inline">{ownRemix ? "Save" : remixId ? "Save as new" : "Save remix"}</span>
           </button>
         </div>
 
@@ -863,16 +893,18 @@ export default function StudioTransport({
               </button>{" "}
               to save this remix under your artist name. You can still export it without an account.
             </p>
-          ) : savedId ? (
-            <p className="text-sm text-success">
-              Saved! View it on{" "}
-              <a href={`/remixes/${savedId}`} className="font-medium underline">
-                your remix page
-              </a>
-              .
-            </p>
           ) : (
             <div className="flex flex-wrap items-end gap-3">
+              {ownRemix ? (
+                <p className="w-full text-xs text-muted">
+                  Editing your remix — saving updates it, at the same link.{" "}
+                  <a href={`/remixes/${ownRemix.id}`} className="font-medium text-foreground underline">
+                    Open its page
+                  </a>
+                </p>
+              ) : remixId ? (
+                <p className="w-full text-xs text-muted">Someone else&apos;s remix: saving makes a new remix of your own, crediting theirs.</p>
+              ) : null}
               <label className="flex min-w-[180px] flex-1 flex-col gap-1">
                 <span className="text-xs font-medium text-muted">Title</span>
                 <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Name your remix" className="input" />
@@ -892,12 +924,29 @@ export default function StudioTransport({
                 Publish publicly
               </label>
               <button
-                onClick={handleSave}
+                onClick={() => void handleSave()}
                 disabled={saving}
                 className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-strong disabled:opacity-50"
               >
-                {saving ? "Saving…" : "Confirm save"}
+                {saving ? "Saving…" : ownRemix ? "Save changes" : "Save remix"}
               </button>
+              {ownRemix && (
+                <button
+                  onClick={() => void handleSave({ asNew: true })}
+                  disabled={saving}
+                  className="rounded-lg border border-border px-4 py-2 text-sm font-semibold text-muted transition-colors hover:border-brand hover:text-foreground disabled:opacity-50"
+                >
+                  Save as a new remix
+                </button>
+              )}
+              {savedId && !saving && (
+                <p className="w-full text-sm text-success" role="status">
+                  Saved!{" "}
+                  <a href={`/remixes/${savedId}`} className="font-medium underline">
+                    See it on its page
+                  </a>
+                </p>
+              )}
               {saveError && <p className="text-sm text-danger">{saveError}</p>}
               {saveNote && <p className="max-w-sm text-sm text-muted">{saveNote}</p>}
             </div>

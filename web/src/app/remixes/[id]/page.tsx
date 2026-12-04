@@ -169,6 +169,7 @@ export default async function RemixDetailPage({
         artistName={remix.artist_name}
         cover={coverUrl(remix.id, remix.cover_key)}
         user={user}
+        isOwner={isOwner}
       />
 
       {/* The audio ad before it plays, where its maker (or an artist's Monetize) allows one. */}

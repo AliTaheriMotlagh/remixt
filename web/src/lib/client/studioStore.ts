@@ -443,11 +443,26 @@ type StudioState = {
   _setLaneRendering: (laneId: string, rendering: boolean) => void;
 };
 
+/** Remixes saved as new from this Studio and still open in it: their address is put in the URL without loading them again. */
+const savedHere = new Set<string>();
+export function rememberSavedHere(id: string) {
+  savedHere.add(id);
+}
+/** Whether opening `id` would only load the remix the Studio is already on (just saved as new here). */
+export function isOpenAlready(id: string) {
+  return savedHere.has(id) && useStudioStore.getState().sourceRemix?.id === id;
+}
+
 export type SourceRemix = {
   id: string;
   title: string;
   /** Its cover, for the lock screen while it plays (see mediaSession). */
   cover?: string | null;
+  /** Who made it: theirs to save over (the Studio's Save updates it), anyone else's to save as a new remix. */
+  ownerId?: string;
+  /** Public now, and its tags: the save form starts from them when saving over it. */
+  published?: boolean;
+  tags?: string[];
 };
 
 export type ProjectSettings = {

@@ -166,6 +166,28 @@ describe("making music together, privately", () => {
     assert.equal(mine.waitingFor, undefined);
   });
 
+  test("its maker saves over their remix at the same link; anyone else can't", async () => {
+    const maker = await signUp("mak");
+    const stranger = await signUp("str");
+    const one = await makeTrack(maker);
+    const two = await makeTrack(maker);
+    const made = await remixWith(maker, [one.vocalId], false);
+    const put = (who: Client, body: object) =>
+      who.fetch(`/api/remixes/${made.id}`, { method: "PUT", headers: json, body: JSON.stringify({ title: "Together v2", published: false, tags: ["lofi"], project: { projectBpm: 96 }, ...body }) });
+
+    const saved = await put(maker, { lanes: [{ stemId: one.vocalId, volume: 0.5 }, { stemId: two.vocalId }] });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    assert.deepEqual(await saved.json(), { id: made.id, published: false });
+    const after = await (await maker.fetch(`/api/remixes/${made.id}`)).json();
+    assert.equal(after.remix.title, "Together v2");
+    assert.deepEqual(after.remix.tags, ["lofi"]);
+    assert.deepEqual(after.lanes.map((l: { stem_id: string; volume: number }) => [l.stem_id, l.volume]), [[one.vocalId, 0.5], [two.vocalId, 1]], "its lanes replaced, in order");
+
+    assert.equal((await put(stranger, { lanes: [{ stemId: two.vocalId }] })).status, 403, "only its maker changes it");
+    assert.equal((await put(maker, { lanes: [] })).status, 400, "a remix keeps at least one stem");
+    assert.equal((await (await maker.fetch(`/api/remixes/${made.id}`)).json()).lanes.length, 2, "a refused save changes nothing");
+  });
+
   test("roles in a shared session: a listener can't change the mix until the owner lets them", async () => {
     const owner = await signUp("own");
     const guest = await signUp("lis");

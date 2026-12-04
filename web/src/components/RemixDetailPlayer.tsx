@@ -25,7 +25,10 @@ export default function RemixDetailPlayer({
   artistName,
   cover,
   user,
+  isOwner = false,
 }: {
+  /** It's the signed-in person's own remix: the Studio edits it, and saving updates it. */
+  isOwner?: boolean;
   remixId: string;
   title: string;
   artistName: string;
@@ -47,7 +50,7 @@ export default function RemixDetailPlayer({
         loadRemix(
           (data.lanes as RemixLaneApi[]).map(laneFromApi),
           projectFromApi(data.remix),
-          { id: remixId, title }
+          { id: remixId, title, ...(isOwner && user ? { ownerId: user.id, published: !!data.remix?.published, tags: Array.isArray(data.remix?.tags) ? data.remix.tags : [] } : {}) }
         );
         resetHistory();
       })
@@ -133,7 +136,7 @@ export default function RemixDetailPlayer({
         href={`/studio?remix=${remixId}`}
         className="flex h-10 items-center self-start rounded-lg bg-brand px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-strong"
       >
-        Remix it in the Studio <ArrowRight className="ml-1" />
+        {isOwner ? "Edit in the Studio" : "Remix it in the Studio"} <ArrowRight className="ml-1" />
       </Link>
       <ContextMenuHost />
       <StudioNotice />
