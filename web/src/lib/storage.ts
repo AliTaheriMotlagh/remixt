@@ -130,6 +130,14 @@ const r2 = process.env.R2_BUCKET
     }
   : null;
 
+/**
+ * STORAGE_THROUGH_APP=1: files in R2 are always sent through this app, never
+ * by a redirect to the bucket — for a server near its visitors where
+ * Cloudflare is slow or filtered for them (Iran), while the server itself
+ * reaches it well.
+ */
+const throughThisApp = !!r2 && process.env.STORAGE_THROUGH_APP === "1";
+
 export const STORAGE_DIR = path.resolve(
   process.env.STORAGE_DIR ?? path.join(/* turbopackIgnore: true */ process.cwd(), "..", "storage")
 );
@@ -265,9 +273,9 @@ async function storedSize(key: string): Promise<number | null> {
   }
 }
 
-/** True when stems live in Blob and have to be served through this app. */
+/** True when stems have to be served through this app: they live in Blob, or this server is set to (STORAGE_THROUGH_APP). */
 export function servesThroughApp(key: string): boolean {
-  return !!blobToken && !/^https?:\/\//.test(key);
+  return throughThisApp || (!!blobToken && !/^https?:\/\//.test(key));
 }
 
 /**
@@ -338,7 +346,9 @@ export async function serveThroughApp(fileUrl: string, rangeHeader: string | nul
     const wanted = match?.[2] ? parseInt(match[2], 10) : Number.MAX_SAFE_INTEGER;
     const end = Math.min(wanted, start + MAX_SLICE - 1);
     if (!(await ensureStored(key))) return new Response("Not found", { status: 404 });
-    const upstream = await r2.client.fetch(objectUrl(key), { headers: { Range: `bytes=${start}-${end}` } });
+    // Asked for whole, on a server with no cap on its answers: sent whole, so a picture is a plain 200.
+    const whole = throughThisApp && !rangeHeader;
+    const upstream = await r2.client.fetch(objectUrl(key), whole ? {} : { headers: { Range: `bytes=${start}-${end}` } });
     if (!upstream.ok || !upstream.body) return new Response("Not found", { status: upstream.status === 416 ? 416 : 404 });
     const headers = new Headers({
       "Content-Type": upstream.headers.get("content-type") ?? contentTypeFor(key),
@@ -447,10 +457,10 @@ export const SIGNED_URL_SECONDS = 12 * 60 * 60;
  * for SIGNED_URL_SECONDS, given only to someone the app has let hear it.
  * Signed as of the start of the hour, so the same file has the same link
  * for an hour and the browser's cache can keep it. Null when files come
- * through this app instead (Blob, disk).
+ * through this app instead (Blob, disk, STORAGE_THROUGH_APP).
  */
 export async function directUrl(key: string): Promise<string | null> {
-  if (!r2) return null;
+  if (!r2 || throughThisApp) return null;
   if (r2.publicUrl) return publicUrl(key);
   const url = new URL(objectUrl(key));
   url.searchParams.set("X-Amz-Expires", String(SIGNED_URL_SECONDS));

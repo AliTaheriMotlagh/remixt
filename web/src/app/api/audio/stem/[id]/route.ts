@@ -47,7 +47,7 @@ export async function GET(
   if (req.nextUrl.searchParams.get("via") === "app") {
     return kept(await serveThroughApp(stem.file_url, req.headers.get("range")));
   }
-  if (/^https?:\/\//.test(stem.file_url)) return redirect(stem.file_url);
+  if (/^https?:\/\//.test(stem.file_url) && !servesThroughApp(stem.file_url)) return redirect(stem.file_url);
   const direct = await directUrl(stem.file_url);
   if (direct) {
     // Moving from Blob: a stem not in R2 yet is copied there first (see ensureStored).

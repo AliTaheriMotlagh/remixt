@@ -424,6 +424,9 @@ SITE_DOMAIN=remixt.app
 - **Before the domain points there**, look at it with
   `curl --resolve remixt.app:443:<server-ip> https://remixt.app/`.
 - **Songs and stems** stay in R2 (free up to 10 GB, no charge for downloads).
+  Where Cloudflare is slow for the visitors but not for the server (Iran), put
+  `STORAGE_THROUGH_APP=1` in `.env.server`: sound and pictures then come from
+  this server, never from `cdn.…`.
 - **Backups** are kept on the same server: copy them somewhere else now and
   then.
 - **From a server in Iran**, Claude, OpenRouter and YouTube don't answer:
