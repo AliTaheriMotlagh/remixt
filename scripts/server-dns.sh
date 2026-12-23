@@ -20,8 +20,11 @@ IP=${SERVER_IP:-${SERVER_SSH#*@}}
 command -v jq >/dev/null || { echo "This needs jq (brew install jq)"; exit 1; }
 
 cf() { # method path [json] → body; stops on an API error
-  local out; out=$(curl -sS -m 30 -X "$1" "https://api.cloudflare.com/client/v4$2" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" ${3:+--data "$3"})
-  jq -e '.success' >/dev/null 2>&1 <<<"$out" || { echo "✘ Cloudflare said no to $1 $2: $(jq -c '.errors' <<<"$out" 2>/dev/null || echo "no answer")" >&2; return 1; }
+  local out code; out=$(curl -sS -m 30 -w '\n%{http_code}' -X "$1" "https://api.cloudflare.com/client/v4$2" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" ${3:+--data "$3"})
+  code=${out##*$'\n'}; out=${out%$'\n'*}
+  # A deletion can be answered with nothing at all: then its status says how it went.
+  [ -n "$out" ] || case $code in 2*) return 0 ;; esac
+  jq -e '.success' >/dev/null 2>&1 <<<"$out" || { echo "✘ Cloudflare said no to $1 $2 (HTTP $code): $(jq -c '.errors' <<<"$out" 2>/dev/null || echo "no answer")" >&2; return 1; }
   printf '%s' "$out"
 }
 z=$(cf GET "/zones?name=$DOMAIN")
