@@ -1,0 +1,46 @@
+# Points remixt.app and www at the server the site runs on (scripts/server-dns.sh).
+# By hand only: Actions → Point the domain → Run workflow. "check" says what it
+# would change and whether the server answers from outside Iran, and changes
+# nothing; "switch" does it.
+name: Point the domain
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_ip:
+        description: "The server's IPv4 address"
+        required: true
+      mode:
+        description: "check changes nothing"
+        type: choice
+        options: [check, switch]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: point-domain
+
+jobs:
+  point:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SERVER_IP: ${{ inputs.server_ip }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Does the server answer from here (GitHub, outside Iran)?
+        run: |
+          [[ $SERVER_IP =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::That isn't an IPv4 address"; exit 1; }
+          for try in 1 2 3; do
+            code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' --resolve "remixt.app:443:$SERVER_IP" https://remixt.app/api/version || true)
+            [ "$code" = 200 ] && { echo "✔ Remixt answers there"; exit 0; }
+          done
+          echo "::warning::The server didn't answer from GitHub (HTTP $code). Visitors outside Iran may not reach it."
+      - name: DNS records
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ "$MODE" = switch ]; then ./scripts/server-dns.sh; else ./scripts/server-dns.sh --check; fi

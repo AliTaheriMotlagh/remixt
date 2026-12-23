@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import localFont from "next/font/local";
+import { headers } from "next/headers";
 import "./globals.css";
 import NavBar from "@/components/NavBar";
 import NavProgress from "@/components/NavProgress";
@@ -20,6 +21,7 @@ import { planFor } from "@/lib/billing/store";
 import FooterGate from "@/components/FooterGate";
 import SiteFooter from "@/components/SiteFooter";
 import { getCurrentUser } from "@/lib/auth";
+import { countryOf } from "@/lib/country";
 import { getSettings } from "@/lib/settings/server";
 import { publicSettings } from "@/lib/settings/registry";
 import { SettingsProvider } from "@/components/SettingsProvider";
@@ -110,6 +112,10 @@ export default async function RootLayout({
 }) {
   const [user, settings, canMail] = await Promise.all([getCurrentUser(), getSettings(), mailReady().catch(() => false)]);
   const plan = await planFor(user).catch(() => "free" as const);
+  // Google's ad host never answers in Iran, and its script tag in the page kept it "loading" for minutes there.
+  // Behind Cloudflare the Worker takes the tag out itself (one kept copy of a page serves every country).
+  const visitor = await headers();
+  const noAdSense = !visitor.has("cf-ipcountry") && countryOf(visitor) === "IR";
   // Signed in with an address not yet confirmed (and the site can send the link).
   const unconfirmed = !!user && !user.email_verified_at && canMail && settings.features.requireVerifiedEmail;
 
@@ -130,7 +136,7 @@ export default async function RootLayout({
         <IsolationBoundary />
         {settings.network.adsenseClient && <meta name="google-adsense-account" content={settings.network.adsenseClient} />}
         {/* AdSense's site check looks for its snippet in the page's own HTML. NetworkSlot reuses this tag (same id). */}
-        {/^ca-pub-\d+$/.test(settings.network.adsenseClient) && (
+        {!noAdSense && /^ca-pub-\d+$/.test(settings.network.adsenseClient) && (
           <script id="adsbygoogle-js" async src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${settings.network.adsenseClient}`} crossOrigin="anonymous" />
         )}
         <NavBar user={user} isAdmin={isAdmin(user)} />

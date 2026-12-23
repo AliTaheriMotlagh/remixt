@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { countryOf } from "@/lib/country";
 import { allow, clientKey } from "@/lib/rateLimit";
 import { parseUserAgent } from "@/lib/analytics";
 import { cleanListen, MAX_LISTENS_PER_BEACON, type Listen } from "@/lib/listens";
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest) {
   const listens = raw.listens.slice(0, MAX_LISTENS_PER_BEACON).map(cleanListen).filter((l): l is Listen => !!l);
   if (!listens.length) return new NextResponse(null, { status: 204 });
   const user = await getCurrentUser().catch(() => null);
-  const country = (req.headers.get("x-vercel-ip-country") ?? req.headers.get("cf-ipcountry") ?? "").slice(0, 2).toUpperCase();
+  const country = countryOf(req.headers);
   await recordListens(listens, { visitor, userId: user?.id ?? null, country }).catch(() => {});
   return new NextResponse(null, { status: 204 });
 }

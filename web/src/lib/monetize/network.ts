@@ -40,10 +40,12 @@ function other(n: NetworkSettings): NetworkAd | null {
 /**
  * The network for an empty spot on a page in `lang`, or null. With both on,
  * Persian pages get the other network (AdSense doesn't serve Iran) unless the
- * owner says otherwise; either stands in when the other is off.
+ * owner says otherwise; either stands in when the other is off. A visitor in
+ * Iran never gets AdSense: its address doesn't answer there, so the spot
+ * would only sit empty for eight seconds before showing one of ours.
  */
-export function networkFor(n: NetworkSettings, lang: "en" | "fa"): NetworkAd | null {
-  const a = adsense(n);
+export function networkFor(n: NetworkSettings, lang: "en" | "fa", country = ""): NetworkAd | null {
+  const a = country === "IR" ? null : adsense(n);
   const o = other(n);
   if (lang === "fa" && n.persianOther) return o ?? a;
   return a ?? o;

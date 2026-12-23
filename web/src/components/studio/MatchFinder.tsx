@@ -2,6 +2,7 @@
 
 import { Play, Plus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
+import { libraryStems } from "@/lib/client/libraryStems";
 import { describeFit, rankByTempo, type Candidate } from "@/lib/client/matchFinder";
 import { previewPlayer, usePreviewState } from "@/lib/client/previewPlayer";
 import { startNewStep } from "@/lib/client/studioHistory";
@@ -13,23 +14,6 @@ import { useStudioView } from "@/lib/client/studioView";
 // one tap. Adding one makes the AI listen again by itself.
 
 type Kind = "beat" | "vocals";
-
-const cache = new Map<Kind, Promise<LoadableStem[]>>();
-
-function libraryStems(kind: Kind): Promise<LoadableStem[]> {
-  let found = cache.get(kind);
-  if (!found) {
-    found = fetch(`/api/stems?kind=${kind}`)
-      .then((res) => (res.ok ? res.json() : { stems: [] }))
-      .then((data: { stems?: LoadableStem[] }) => data.stems ?? [])
-      .catch(() => {
-        cache.delete(kind);
-        return [];
-      });
-    cache.set(kind, found);
-  }
-  return found;
-}
 
 export default function MatchFinder({ kind, bpm, title }: { kind: Kind; bpm: number | null; title: React.ReactNode }) {
   const lanes = useStudioStore((s) => s.lanes);

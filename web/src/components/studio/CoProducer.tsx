@@ -277,7 +277,7 @@ function ProviderSwitch({ value, onChange, disabled }: { value: Provider; onChan
   );
 }
 
-export default function CoProducer({ ctx, question }: { ctx: CoproducerContext; question?: { id: number; text: string } | null }) {
+export default function CoProducer({ ctx, question, onTalk }: { ctx: CoproducerContext; question?: { id: number; text: string } | null; /** A question was sent: time to give the talk room. */ onTalk?: () => void }) {
   const [keyState, setKeyState] = useState<KeyState | null>(null);
   const [provider, setProvider] = useState<Provider>("anthropic");
   // Keys kept in this browser, by provider (read after mount — localStorage).
@@ -342,6 +342,7 @@ export default function CoProducer({ ctx, question }: { ctx: CoproducerContext; 
     const message = text.trim();
     if (!message || busy) return;
     setDraft("");
+    onTalk?.();
     setBusy(true);
     stop.current = false;
     const asked = provider;
@@ -438,7 +439,7 @@ export default function CoProducer({ ctx, question }: { ctx: CoproducerContext; 
       : "";
     return (
       <div className="flex flex-col gap-3">
-        <QuickHelp ctx={ctx} question={question} />
+        <QuickHelp ctx={ctx} question={question} onTalk={onTalk} />
         <details className="group rounded-xl border border-border" open={ownKey}>
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-xs font-bold">
             <span>

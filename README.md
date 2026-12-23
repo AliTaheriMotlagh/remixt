@@ -286,12 +286,16 @@ tempo & key, effects, edit tools and matching (a sheet on phones).
   listed, marked as still in the mix, undone or changed since.
   (`lib/client/aiExplain.ts`, `components/studio/ai/WhatHappened.tsx`)
 
-  **Ask AI** works for everyone. With no key, **Quick help** understands
-  the common requests in English and Persian — "make it sound good", "why
-  does it sound off?", "chorus on the drop and add a harmony", "make it a
-  club remix", "vocal louder", "بهترش کن" — and does them with the same
-  tools, each change with its own switch (`lib/client/quickHelp.ts`; no
-  AI model, nothing leaves the browser). For a real conversation, the
+  **Ask AI** works for everyone. With no key, the built-in
+  **assistant** takes requests in English and Persian and does them with
+  the same tools, each change with its own switch: "why does it sound
+  off?", "vocal 3 dB louder in the chorus", then "a bit more", "the beat
+  too", "undo that"; "make the intro sound like an old radio"; "mute the
+  drums before the drop"; "give me 3 versions"; "find a beat that fits";
+  "finish it" (best version, mastered, named); "بهترش کن". It measures the
+  mix score before and after (`lib/client/assistant/`: `understand.ts`
+  reads the words, `act.ts` does them; no AI model, nothing leaves the
+  browser). For a real conversation, the
   co-producer (Claude, or any tool-using model through OpenRouter) runs on
   the person's own key — or on the site's, when it offers one, for a few
   questions a day (see DEPLOY.md).

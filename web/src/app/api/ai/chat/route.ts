@@ -28,6 +28,9 @@ export const maxDuration = 300;
 /** Bigger than any real conversation; stops someone using this as a free relay for huge payloads. */
 const MAX_BODY = 3_000_000;
 
+/** A provider that turns the request away (403) usually does so for where the server is, not for the key. */
+const blocked = (who: string) => `${who} doesn't answer from where this site is hosted, or your key isn't allowed to use this model. The built-in assistant still works: disconnect the key to use it.`;
+
 export async function POST(req: NextRequest) {
   const text = await req.text().catch(() => "");
   if (!text || text.length > MAX_BODY) return NextResponse.json({ error: "The conversation is too long — start a new one" }, { status: 413 });
@@ -112,7 +115,8 @@ export async function POST(req: NextRequest) {
     } catch (error) {
       const status = error instanceof OpenRouterError ? error.status : 502;
       const detail = error instanceof Error ? error.message : "";
-      if (status === 401 || status === 403) return NextResponse.json({ error: "OpenRouter rejected your key — check it, or add a new one", needsKey: true }, { status: 401 });
+      if (status === 403) return NextResponse.json({ error: blocked("OpenRouter") }, { status: 503 });
+      if (status === 401) return NextResponse.json({ error: "OpenRouter rejected your key — check it, or add a new one", needsKey: true }, { status: 401 });
       if (status === 402) return NextResponse.json({ error: "Your OpenRouter account is out of credits — add some at openrouter.ai/credits" }, { status: 402 });
       if (status === 429) return NextResponse.json({ error: "OpenRouter is rate-limiting this model — wait a moment, or pick another" }, { status: 429 });
       if (status === 400 || status === 404) return NextResponse.json({ error: `OpenRouter couldn't use that request${detail ? `: ${detail}` : ""} — try another model` }, { status: 400 });
@@ -150,7 +154,8 @@ export async function POST(req: NextRequest) {
     if (shared && (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError)) {
       return NextResponse.json({ error: "The site's free AI isn't working right now — add your own key to keep going" }, { status: 503 });
     }
-    if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
+    if (error instanceof Anthropic.PermissionDeniedError) return NextResponse.json({ error: blocked("Anthropic") }, { status: 503 });
+    if (error instanceof Anthropic.AuthenticationError) {
       return NextResponse.json({ error: "Anthropic rejected your API key — check it, or add a new one", needsKey: true }, { status: 401 });
     }
     if (error instanceof Anthropic.RateLimitError) {

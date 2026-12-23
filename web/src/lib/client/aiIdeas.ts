@@ -30,6 +30,7 @@ import {
   type LoadableStem,
   type LaneFx,
   type LanePatch,
+  type MasterFx,
   type StudioLane,
 } from "./studioStore";
 import type { IconName } from "@/components/Icon";
@@ -120,20 +121,46 @@ export type Idea = {
 
 export type LaneChange = { add: StudioLane[]; remove: string[] };
 
-/** One hands-on change: to a lane (and the vocal layers that follow it), or the whole song's speed. */
+/** The effects a hands-on change can move by an amount from wherever they are. */
+export type FxAmount = "pan" | "eqLow" | "eqLowMid" | "eqMid" | "eqHigh" | "drive" | "width" | "reverb" | "delay" | "duck";
+
+/** One hands-on change: to a lane (and the vocal layers that follow it), to some stretches of one, or to the whole song. */
 export type HandEdit =
   | {
       laneId: string;
       volume?: number;
+      /** Louder or softer by this many dB from wherever everything else on puts it (its layers with it). */
+      gainDb?: number;
       pitchSemitones?: number;
+      /** Higher or lower by this many semitones from wherever it is (its layers with it). */
+      shift?: number;
       fx?: Partial<LaneFx>;
+      /** Effects moved by an amount from wherever they are (reverb +0.12), kept in their range. */
+      fxBy?: Partial<Record<FxAmount, number>>;
       muted?: boolean;
       /** Moves the lane (and its layers) later, or earlier when negative, by this many seconds. */
       nudgeSeconds?: number;
     }
   | {
+      laneId: string;
+      /** Only these stretches of the song (timeline seconds): the lane is cut there, and just those pieces change. */
+      within: { start: number; end: number }[];
+      gainDb?: number;
+      muted?: boolean;
+      reverse?: boolean;
+    }
+  | {
       /** The whole song faster (above 1) or slower, everything together. */
       speed: number;
+    }
+  | {
+      /** A stretch of the whole song taken out (timeline seconds); what's after it moves up. */
+      cut: { start: number; end: number };
+    }
+  | {
+      /** The master's settings, or with `by`, moved by these amounts. */
+      master: Partial<MasterFx>;
+      by?: boolean;
     };
 
 export type IdeaOptions = {
@@ -1693,6 +1720,29 @@ function withParts(session: Session): { session: Session; change?: LaneChange } 
   return {
     session: { ...session, lanes, beat: parts.find((p) => p.kind === "drums") ?? parts[0], signature: mixSignature(lanes) },
     change: { add: parts, remove: [beat.laneId] },
+  };
+}
+
+export const PARTS_ID = "ask-parts";
+
+/** The beat swapped for its own drums, bass and melody, nothing else changed — so one of them can be turned on its own. Null when it has none. */
+export function partsIdea(session: Session): Idea | null {
+  const parts = withParts(session);
+  if (!parts?.change) return null;
+  return {
+    id: PARTS_ID,
+    role: "engineer",
+    kind: "idea",
+    icon: "puzzle",
+    title: "Beat in its parts",
+    short: "Drums, bass and melody on lines of their own",
+    why: "The beat's own drums, bass and melody from the library: together they sound the same, apart each can be changed on its own.",
+    lines: ["The beat swapped for its drums, bass and melody — same sound, same place"],
+    patches: {},
+    aspects: ["layers"],
+    vibes: [],
+    stems: Object.fromEntries(session.lanes.map((l) => [l.laneId, l.stemId])),
+    lanes: parts.change,
   };
 }
 
@@ -3307,7 +3357,13 @@ const SOURCES: IdeaSource[] = [
 const sourceOf = new Map<string, IdeaSource>();
 
 /** All the studio's ideas for the session — each kind with those suiting the chosen vibe first. */
-export function studioIdeas(session: Session): Idea[] {
+/** `session` with nothing said about a pair when its vocal or beat has left the mix (a beat swapped for its parts, say). */
+function presentPair(session: Session): Session {
+  return session.pair && !(session.vocal && session.beat) ? { ...session, pair: null, drop: null } : session;
+}
+
+export function studioIdeas(heard: Session): Idea[] {
+  const session = presentPair(heard);
   const all = SOURCES.flatMap((source) => {
     const ideas = source(session);
     for (const idea of ideas) sourceOf.set(idea.id, source);
@@ -3365,11 +3421,14 @@ export async function syncEverythingIdea(session: Session): Promise<Idea | null>
  * `idea` worked out again for `session` (the mix with other ideas already
  * on it, when they're combined). Null when it no longer makes sense there.
  */
-export function recompileIdea(idea: Idea, session: Session): Idea | null {
+export function recompileIdea(idea: Idea, heard: Session): Idea | null {
+  const session = presentPair(heard);
   // Locking every lane to one tempo sets all their timing outright: it holds
   // (kept whole if the person has asked for that since).
   if (idea.id === SYNC_ID) return wholeIfAsked(session, idea);
   if (idea.id.startsWith("fix:")) return mixFix(session, fixesOf(idea));
+  // Another idea may have put the parts in already: then there's nothing left for this one to do.
+  if (idea.id === PARTS_ID) return partsIdea(session);
   const source = sourceOf.get(idea.id);
   if (!source) return studioIdeas(session).find((i) => i.id === idea.id) ?? null;
   const again = source(session).find((i) => i.id === idea.id);
@@ -3406,6 +3465,8 @@ function slotOf(idea: Idea): string | null {
   // Make it sound good is every fix at once: it and the Mix check's fixes take each other's place.
   if (idea.id.startsWith("fix:") || idea.id === AUTO_ID) return "fix";
   if (idea.id.startsWith("sound-")) return "sound";
+  // One feeling at a time: "underwater" takes the place of "dreamy" (assistant/vibes.ts).
+  if (idea.id.startsWith("vibe-")) return "vibe";
   return null;
 }
 
@@ -3419,12 +3480,12 @@ function slotOf(idea: Idea): string | null {
  */
 export function compatible(a: Idea, b: Idea) {
   if (a.id === b.id) return false;
+  const slot = slotOf(a);
+  if (slot && slot === slotOf(b)) return false;
   // Hands-on changes go on top of whatever is on.
   if (a.edits || b.edits) return true;
   const timing = (i: Idea) => i.aspects.includes("arrangement") || i.aspects.includes("tempo");
-  if (timing(a) && timing(b)) return false;
-  const slot = slotOf(a);
-  return !slot || slot !== slotOf(b);
+  return !(timing(a) && timing(b));
 }
 
 // --- Mix check ---------------------------------------------------------------------------------

@@ -26,6 +26,10 @@ describe("which network fills a spot", () => {
   test("either stands in for the other", () => {
     assert.equal(networkFor({ ...both, other: false }, "fa")?.kind, "adsense");
     assert.equal(networkFor({ ...both, adsense: false }, "en")?.kind, "script");
+    // AdSense can't be reached from Iran: the other network there, or none.
+    assert.equal(networkFor(both, "en", "IR")?.kind, "script");
+    assert.equal(networkFor({ ...both, other: false }, "fa", "IR"), null);
+    assert.equal(networkFor(both, "en", "DE")?.kind, "adsense");
   });
   test("a switch on with its ids missing shows nothing", () => {
     assert.equal(networkFor({ ...DEFAULTS.network, adsense: true }, "en"), null);

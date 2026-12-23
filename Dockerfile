@@ -14,7 +14,10 @@
 # building for a different CPU architecture, backups).
 
 # ---- 1. Build the Next.js app --------------------------------------------------
-FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS web-build
+# On the builder's own CPU, whatever the image is for: what it makes is plain
+# JavaScript (yt-dlp aside, fetched for the target's CPU below), and building
+# amd64 on an ARM Mac through emulation takes many times longer.
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/node:22-bookworm-slim AS web-build
 WORKDIR /build
 
 COPY web/package.json web/package-lock.json ./
@@ -34,11 +37,22 @@ ENV PUBLIC_BASE_URL=$PUBLIC_BASE_URL
 # SQL fragments when they load, which needs a connection string but never
 # connects. The real one is given to the running container.
 ENV DATABASE_URL=postgres://build:build@127.0.0.1:5432/build
+# The CPU the image will run on (amd64 / arm64), for scripts/fetch-ytdlp.mjs.
+ARG TARGETARCH
+ENV YTDLP_ARCH=$TARGETARCH
 RUN npm run build \
     && cp -r public .next/standalone/ \
     && cp -r .next/static .next/standalone/.next/
 
-# ---- 2. Runtime ---------------------------------------------------------------
+# ---- 2. Just the built app, as files --------------------------------------------
+# For scripts/server-deploy.sh (one server shared with other apps, see
+# docker/server/): the files are copied over with rsync, so a deploy sends
+# only what changed instead of a whole image.
+FROM scratch AS app-files
+COPY --from=web-build /build/.next/standalone /
+COPY web/scripts/schema.sql /scripts/
+
+# ---- 3. Runtime ---------------------------------------------------------------
 FROM public.ecr.aws/docker/library/node:22-bookworm-slim
 
 # postgresql: the embedded database (skipped at runtime if DATABASE_URL is

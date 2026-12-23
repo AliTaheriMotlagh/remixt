@@ -7,9 +7,8 @@ import { keepTrial, useAiTrial } from "@/lib/client/aiTrial";
 import { masterFor } from "@/lib/client/aiIdeas";
 import type { Vibe } from "@/lib/client/aiControl";
 import { audioEngine } from "@/lib/client/audioEngine";
-import { clipStart, clipsOf } from "@/lib/client/clipEdit";
-import { renderMixdown } from "@/lib/client/mixdown";
-import { LOUDNESS_TARGETS, masterToTarget, type LoudnessTarget, type MasterResult } from "@/lib/client/mixEngineer";
+import { measureMaster } from "@/lib/client/autoMaster";
+import { LOUDNESS_TARGETS, type LoudnessTarget, type MasterResult } from "@/lib/client/mixEngineer";
 import { beatModelEnabled, beatModelSupported, setBeatModelEnabled, useBeatModel } from "@/lib/client/neuralBeats";
 import { setStretchEngine, stretchEngine } from "@/lib/client/pitchTempo";
 import { changeSpeed, gain, nudge, setSpace, spaceOf, transpose, type Space } from "@/lib/client/quickAdjust";
@@ -114,18 +113,6 @@ export function FineTune({ vocal, beat, only }: { vocal: StudioLane; beat: Studi
   );
 }
 
-/** The stretch mastering listens to: the vocal's first chorus, else the middle of the song — 20 seconds of its loudest part. */
-function masterSpan() {
-  const { lanes, duration } = useStudioStore.getState();
-  const length = Math.min(20, Math.max(4, duration));
-  const choruses = lanes
-    .filter((l) => l.kind === "vocals" && !l.muted)
-    .flatMap((l) => clipsOf(l).filter((c) => /chorus/i.test(c.label ?? "") && !c.muted).map((c) => clipStart(l, c)));
-  const at = choruses.length ? Math.min(...choruses) : duration * 0.45;
-  const start = Math.max(0, Math.min(at, duration - length));
-  return { start, end: start + length };
-}
-
 /** Loudness on a scale from −30 to −6 LUFS: before, after, and the target marked. */
 function LoudnessMeter({ result }: { result: MasterResult }) {
   const x = (lufs: number) => `${Math.max(0, Math.min(100, ((lufs + 30) / 24) * 100))}%`;
@@ -178,11 +165,7 @@ export function MasterIt({ vibes }: { vibes: Vibe[] }) {
     setBusy(target.id);
     setError(null);
     try {
-      const span = masterSpan();
-      const done = await masterToTarget(async (m) => {
-        const buffer = await renderMixdown({ span, master: m, tailSeconds: 0 });
-        return { channels: Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), rate: buffer.sampleRate };
-      }, target);
+      const done = await measureMaster(target);
       startNewStep();
       useStudioStore.getState().setMaster(done.master);
       setResult(done);

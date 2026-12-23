@@ -13,6 +13,7 @@ Everything below is switched on from **Admin** once the account/key exists. Noth
 
 ### Before anything else
 
+- [ ] **Finish the move to the shared server** (`DEPLOY.md` → "On a server you share with other apps"): point `remixt.app` and `www` at it (`scripts/server-dns.sh`), check it from outside Iran, then delete the Cloudflare Worker and container. Copy the nightly backups off the server. The server is short of memory (2 GB, swap full): a limit on the other app, or 4 GB.
 - [ ] **Change the admin password.** The one in use is weak (Admin now shows a red warning until it's changed). Changing it signs out every other device.
 - [ ] **Your own domain** (e.g. `remixt.app`). AdSense does not approve `*.vercel.app` / `*.workers.dev` addresses, search ranking can't be moved later, and Iranian filters treat shared domains as one. Then: set `PUBLIC_BASE_URL`, add the domain to the R2 bucket's CORS, submit `/sitemap.xml` in Google Search Console and Bing.
 - [ ] **Legal (decision 5).** Where Remixt is registered decides what's possible: AdSense, Stripe and PayPal don't accept publishers/merchants resident in Iran, and paying people in Iran from abroad has sanctions rules. Read `/privacy` and `/terms` (new, drafted from what the code does) and have them checked. Don't take advertiser money or pay anyone out before this.

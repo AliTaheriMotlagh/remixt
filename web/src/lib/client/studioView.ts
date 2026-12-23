@@ -90,7 +90,9 @@ type ViewState = {
   showLibrary: (tab?: LibraryTab) => void;
   /** Bumped to open the transport's save form from elsewhere (the Easy studio's last step). */
   saveAsk: number;
-  askSave: () => void;
+  /** A name to fill in with it, if one was picked. */
+  saveName: string | null;
+  askSave: (name?: string) => void;
   /** A question waiting for the AI co-producer (opens it on its chat, filled in, unsent). */
   aiQuestion: { id: number; text: string } | null;
   askAi: (text: string) => void;
@@ -176,7 +178,8 @@ export const useStudioView = create<ViewState>((set) => ({
   libraryTab: null,
   showLibrary: (tab) => set((s) => ({ libraryAsk: s.libraryAsk + 1, libraryTab: tab ?? s.libraryTab })),
   saveAsk: 0,
-  askSave: () => set((s) => ({ saveAsk: s.saveAsk + 1 })),
+  saveName: null,
+  askSave: (name) => set((s) => ({ saveAsk: s.saveAsk + 1, saveName: name ?? null })),
   aiQuestion: null,
   askAi: (text) => set({ aiOpen: true, aiTab: { id: Date.now(), tab: "ask" }, aiQuestion: { id: Date.now(), text } }),
   splitLaneId: null,

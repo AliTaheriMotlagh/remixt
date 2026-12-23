@@ -11,7 +11,7 @@ Remixt is a browser DAW: upload a song, it's split into vocal and beat stems in 
 - `separation-service/` — old Python splitter. Not used; ignore it.
 - `storage/` — local stems and uploads (gitignored). Don't read it.
 - `graphify-out/` — knowledge graph of the repo. All of it is local and gitignored (the post-commit hook rebuilds it); never commit it.
-- `docker/`, `Dockerfile`, `DEPLOY.md`, `share.sh` — deployment and sharing.
+- `docker/`, `Dockerfile`, `DEPLOY.md`, `scripts/`, `share.sh` — deployment and sharing. The live site is deployed with `./scripts/server-deploy.sh` (a server shared with other apps).
 
 ## Finding code
 

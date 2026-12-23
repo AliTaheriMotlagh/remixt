@@ -13,6 +13,9 @@ separation-service/*.pyc
 # Cloudflare tunnel credentials for ./share.sh — never commit.
 .share.env
 
+# The server's address and the app's settings for scripts/server-deploy.sh — never commit.
+.env.server
+
 # graphify: all local. The post-commit hook rebuilds the graph and rewrites
 # GRAPH_REPORT.md after every commit, so a tracked report left the tree
 # dirty after each commit and needed a "graph" commit of its own.

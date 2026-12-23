@@ -2,11 +2,26 @@
 
 import { create } from "zustand";
 import { ALL_ASPECTS, type Aspect } from "./aiControl";
-import { compatible, fixesOf, ideaFits, leadOf, mixFix, rebaseSession, recompileIdea, timingSignature, type FixId, type HandEdit, type Idea, type Session } from "./aiIdeas";
+import {
+  compatible,
+  fixesOf,
+  ideaFits,
+  leadOf,
+  mixFix,
+  rebaseSession,
+  recompileIdea,
+  timingSignature,
+  type FixId,
+  type FxAmount,
+  type HandEdit,
+  type Idea,
+  type Session,
+} from "./aiIdeas";
 import { applyScope, isWhole, originOf, retime, useAiScope, WHOLE_SONG, type Scope } from "./aiScope";
+import { clipEnd, clipStart, cutLaneAt, normaliseLane, removeTime } from "./clipEdit";
 import { speedChange } from "./quickAdjust";
 import { interceptHistory, recordStep, useStudioHistory, withoutRecording } from "./studioHistory";
-import { asOneChange, useStudioStore, type LanePatch, type StudioLane } from "./studioStore";
+import { asOneChange, normaliseMaster, useStudioStore, type LaneFx, type LanePatch, type MasterFx, type StudioLane } from "./studioStore";
 
 // Auditioning AI ideas the way a DAW auditions presets. The mix as it was
 // before the first try is kept aside; every try starts again from it, so
@@ -26,7 +41,7 @@ import { asOneChange, useStudioStore, type LanePatch, type StudioLane } from "./
 // mix while an idea is on, the idea is kept (undo takes back their edit,
 // then the idea); undo while trying just reverts.
 
-export type Mix = { lanes: StudioLane[]; duration: number; projectBpm: number };
+export type Mix = { lanes: StudioLane[]; duration: number; projectBpm: number; master?: MasterFx };
 
 /** A part of an idea that can be switched off on its own. */
 export type Part = "timing" | "key" | "levels" | "effects" | "automation" | "layers";
@@ -106,8 +121,8 @@ const SAME_BPM = 0.05;
 let applying = false;
 
 function currentMix(): Mix {
-  const { lanes, duration, projectBpm } = useStudioStore.getState();
-  return { lanes, duration, projectBpm };
+  const { lanes, duration, projectBpm, master } = useStudioStore.getState();
+  return { lanes, duration, projectBpm, master };
 }
 
 /** Changes the mix as part of trying, not as an edit of the person's. */
@@ -171,20 +186,62 @@ function withoutParts(idea: Idea, off: Part[]): Idea {
   };
 }
 
+/** Hands-on changes that can only be had for the whole song: its speed, a stretch taken out, the master. */
+const wholeSongEdit = (edit: HandEdit) => "speed" in edit || "cut" in edit || "master" in edit;
+
 /** What a set of hands-on changes touches (for listing them, and switching their parts). */
 export function aspectsOfEdits(edits: HandEdit[]): Aspect[] {
   const found = new Set<Aspect>();
   for (const edit of edits) {
-    if ("speed" in edit) {
-      found.add("tempo");
-      continue;
+    if ("speed" in edit) found.add("tempo");
+    else if ("cut" in edit) found.add("arrangement");
+    else if ("master" in edit) found.add("effects");
+    else if ("within" in edit) {
+      if (edit.gainDb || edit.muted !== undefined) found.add("levels");
+      if (edit.reverse !== undefined) found.add("effects");
+    } else {
+      if (edit.nudgeSeconds) found.add("arrangement");
+      if (edit.pitchSemitones !== undefined || edit.shift) found.add("key");
+      if (edit.volume !== undefined || edit.gainDb || edit.muted !== undefined) found.add("levels");
+      if (edit.fx || edit.fxBy) found.add("effects");
     }
-    if (edit.nudgeSeconds) found.add("arrangement");
-    if (edit.pitchSemitones !== undefined) found.add("key");
-    if (edit.volume !== undefined || edit.muted !== undefined) found.add("levels");
-    if (edit.fx) found.add("effects");
   }
   return ALL_ASPECTS.filter((a) => found.has(a));
+}
+
+/** How far each effect goes (the inspector's own ranges). */
+const FX_RANGE: Record<FxAmount, [number, number]> = {
+  pan: [-1, 1],
+  eqLow: [-12, 12],
+  eqLowMid: [-12, 12],
+  eqMid: [-12, 12],
+  eqHigh: [-12, 12],
+  drive: [0, 1],
+  width: [0, 1],
+  reverb: [0, 1],
+  delay: [0, 1],
+  duck: [0, 1],
+};
+
+const within = (x: number, [min, max]: [number, number]) => Math.min(max, Math.max(min, x));
+const tidy = (x: number) => Math.round(x * 1000) / 1000;
+
+/** Effects moved by an amount from where they are. */
+export function fxMovedBy(fx: LaneFx, by: Partial<Record<FxAmount, number>>): Partial<LaneFx> {
+  return Object.fromEntries((Object.entries(by) as [FxAmount, number][]).map(([k, d]) => [k, tidy(within((fx[k] ?? 0) + d, FX_RANGE[k]))]));
+}
+
+/** A fader moved by `db`, as far as it goes (150%). */
+export const faderMovedBy = (volume: number, db: number) => tidy(within(volume * 10 ** (db / 20), [0, 1.5]));
+
+/**
+ * The lanes a change of `laneId` lands on: the lane itself and any part of
+ * it an earlier change made a lane of its own ("Vocal · Chorus") — or, with
+ * the lane swapped for its parts (the beat for its drums and bass), those.
+ */
+function lanesFor(lanes: StudioLane[], laneId: string) {
+  const own = lanes.filter((l) => l.laneId === laneId || l.laneId.startsWith(`${laneId}~sec`));
+  return own.length ? own : lanes.filter((l) => originOf(l.laneId) === laneId && !leadOf(l.laneId));
 }
 
 /** Makes hands-on changes to the mix as it is now, leaving out the parts switched off. False if none applied. */
@@ -200,23 +257,92 @@ function applyEdits(edits: HandEdit[], off: Part[]) {
       applied = true;
       continue;
     }
-    const lane = store.lanes.find((l) => l.laneId === edit.laneId);
-    if (!lane) continue;
-    const patch: LanePatch = {};
-    if (!off.includes("levels") && edit.volume !== undefined) patch.volume = edit.volume;
-    if (!off.includes("levels") && edit.muted !== undefined) patch.muted = edit.muted;
-    if (!off.includes("key") && edit.pitchSemitones !== undefined) patch.pitchSemitones = edit.pitchSemitones;
-    if (!off.includes("effects") && edit.fx) patch.fx = { ...lane.fx, ...edit.fx };
-    if (Object.keys(patch).length) {
-      store.applyLanePatches({ [edit.laneId]: patch });
+    if ("cut" in edit) {
+      if (off.includes("timing")) continue;
+      const lanes = removeTime(store.lanes, edit.cut.start, edit.cut.end);
+      // Never the whole song: there'd be nothing left to hear.
+      if (lanes === store.lanes || !lanes.length) continue;
+      setLanes(lanes);
+      applied = true;
+      continue;
+    }
+    if ("master" in edit) {
+      if (off.includes("effects")) continue;
+      const now = store.master;
+      const next = edit.by ? { low: now.low + (edit.master.low ?? 0), high: now.high + (edit.master.high ?? 0), glue: now.glue + (edit.master.glue ?? 0), gain: (now.gain ?? 0) + (edit.master.gain ?? 0) } : { ...now, ...edit.master };
+      useStudioStore.setState({ master: normaliseMaster(next) });
+      applied = true;
+      continue;
+    }
+    if ("within" in edit) {
+      applied = applyWithin(edit, off) || applied;
+      continue;
+    }
+    const targets = lanesFor(store.lanes, edit.laneId);
+    if (!targets.length) continue;
+    const patches: Record<string, LanePatch> = {};
+    for (const lane of targets) {
+      const patch: LanePatch = {};
+      if (!off.includes("levels") && edit.volume !== undefined) patch.volume = edit.volume;
+      if (!off.includes("levels") && edit.muted !== undefined) patch.muted = edit.muted;
+      if (!off.includes("key") && edit.pitchSemitones !== undefined) patch.pitchSemitones = edit.pitchSemitones;
+      if (!off.includes("effects") && (edit.fx || edit.fxBy)) {
+        const fx = { ...lane.fx, ...edit.fx };
+        patch.fx = edit.fxBy ? { ...fx, ...fxMovedBy(fx, edit.fxBy) } : fx;
+      }
+      patches[lane.laneId] = patch;
+    }
+    // Moved by an amount: the vocal's layers go with it, so they keep their balance and their intervals.
+    const layers = store.lanes.filter((l) => leadOf(l.laneId) === edit.laneId);
+    for (const lane of [...targets, ...layers]) {
+      const patch = (patches[lane.laneId] ??= {});
+      if (!off.includes("levels") && edit.gainDb) patch.volume = faderMovedBy(patch.volume ?? lane.volume, edit.gainDb);
+      if (!off.includes("key") && edit.shift) patch.pitchSemitones = within((patch.pitchSemitones ?? lane.pitchSemitones) + edit.shift, [-24, 24]);
+    }
+    if (Object.values(patches).some((p) => Object.keys(p).length)) {
+      store.applyLanePatches(patches);
       applied = true;
     }
     if (!off.includes("timing") && edit.nudgeSeconds) {
-      const ids = store.lanes.filter((l) => l.laneId === edit.laneId || leadOf(l.laneId) === edit.laneId).map((l) => l.laneId);
-      useStudioStore.getState().moveLanes(ids, edit.nudgeSeconds);
+      useStudioStore.getState().moveLanes(
+        [...targets, ...layers].map((l) => l.laneId),
+        edit.nudgeSeconds
+      );
       applied = true;
     }
   }
+  return applied;
+}
+
+/** A change to just some stretches of a lane: cut at their edges, and only the pieces inside changed. */
+function applyWithin(edit: Extract<HandEdit, { within: unknown }>, off: Part[]) {
+  const { lanes } = useStudioStore.getState();
+  const targets = new Set(lanesFor(lanes, edit.laneId).map((l) => l.laneId));
+  const louder = !off.includes("levels") && edit.gainDb ? 10 ** (edit.gainDb / 20) : 1;
+  const muted = off.includes("levels") ? undefined : edit.muted;
+  const reverse = off.includes("effects") ? undefined : edit.reverse;
+  if (louder === 1 && muted === undefined && reverse === undefined) return false;
+  let applied = false;
+  const next = lanes.map((lane) => {
+    // The vocal's layers sing the same words: they drop out and come up with it.
+    if (!targets.has(lane.laneId) && !(leadOf(lane.laneId) === edit.laneId)) return lane;
+    let touched = false;
+    const clips = cutLaneAt(lane, edit.within.flatMap((r) => [r.start, r.end])).map((clip) => {
+      const mid = (clipStart(lane, clip) + clipEnd(lane, clip)) / 2;
+      if (!edit.within.some((r) => mid > r.start && mid < r.end)) return clip;
+      touched = true;
+      return {
+        ...clip,
+        ...(louder !== 1 ? { gain: tidy(Math.min(4, (clip.gain ?? 1) * louder)) } : {}),
+        ...(muted !== undefined ? { muted } : {}),
+        ...(reverse !== undefined ? { reverse } : {}),
+      };
+    });
+    if (!touched) return lane;
+    applied = true;
+    return normaliseLane({ ...lane, clips });
+  });
+  if (applied) setLanes(next);
   return applied;
 }
 
@@ -236,8 +362,8 @@ function build(session: Session, baseline: Mix, ideas: Idea[], without: Record<s
     for (const idea of ordered(ideas)) {
       const off = without[idea.id] ?? [];
       if (idea.edits) {
-        // The whole song faster or slower can't be had in just a section.
-        const edits = whole ? idea.edits : idea.edits.filter((e) => !("speed" in e));
+        // The whole song faster or slower (or cut, or mastered) can't be had in just a section.
+        const edits = whole ? idea.edits : idea.edits.filter((e) => !wholeSongEdit(e));
         let applied = false;
         const before = useStudioStore.getState().lanes;
         quietly(() => (applied = applyEdits(edits, off)));
@@ -445,6 +571,18 @@ function ideasLabel(ideas: Idea[]) {
   return ideas.map((i) => i.title).join(" + ");
 }
 
+/**
+ * Puts what was being tried at an earlier moment back exactly as it was,
+ * nothing worked out again (the assistant's "undo that": just its last
+ * change, the ones before it still on). Null: nothing was being tried then.
+ */
+export function restoreTrial(to: Trial | null) {
+  const { trial } = useAiTrial.getState();
+  if (!trial && !to) return;
+  setMix(to ? (to.showing === "idea" ? to.result : to.baseline) : trial!.baseline);
+  useAiTrial.setState({ trial: to });
+}
+
 /** Puts the original mix back. Returns what was being tried (to work it out again, see tryIdeas). */
 export function revertTrial(): Trial | null {
   const { trial } = useAiTrial.getState();
@@ -487,7 +625,13 @@ interceptHistory((action) => {
 
 if (typeof window !== "undefined") {
   useStudioStore.subscribe((state, prev) => {
-    if (applying || (state.lanes === prev.lanes && state.projectBpm === prev.projectBpm)) return;
+    if (applying) return;
+    // The master set by hand while trying: it's the person's, before and after alike.
+    const tried = useAiTrial.getState().trial;
+    if (tried && state.master !== prev.master && state.lanes === prev.lanes) {
+      useAiTrial.setState({ trial: { ...tried, baseline: { ...tried.baseline, master: state.master }, result: { ...tried.result, master: state.master } } });
+    }
+    if (state.lanes === prev.lanes && state.projectBpm === prev.projectBpm) return;
     // Cleared: a section of the old mix means nothing in the next one.
     const cleared = !state.lanes.length && prev.lanes.length > 0;
     const { trial } = useAiTrial.getState();

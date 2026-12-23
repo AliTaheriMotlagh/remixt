@@ -8,7 +8,7 @@
 // Iran, say — it comes from this app's own copy instead (see
 // lib/modelMirror.ts), and the browser remembers to go there first.
 
-import { MIRROR_SLICE_BYTES, MODEL_SIZE_HEADER, mirrorFor } from "../modelMirror";
+import { BEAT_MODEL_URL, MIRROR_SLICE_BYTES, MODEL_SIZE_HEADER, mirrorFor } from "../modelMirror";
 
 /** On each cached file: its size in bytes. */
 export const SIZE_HEADER = "X-Remixt-Bytes";
@@ -48,7 +48,9 @@ export async function cachedDownload(
   let bytes: Uint8Array<ArrayBuffer>;
   if (!mirror) {
     bytes = await resumableDownload(url, report);
-  } else if (await prefersMirror(cache)) {
+  } else if (url === BEAT_MODEL_URL || (await prefersMirror(cache))) {
+    // The beat model is small and the Studio waits for it: from this app at
+    // once, rather than after a minute of finding out GitHub is filtered.
     bytes = await slicedDownload(mirror, report).catch(() => resumableDownload(url, report));
   } else {
     try {

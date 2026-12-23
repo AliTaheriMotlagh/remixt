@@ -28,9 +28,11 @@ const assets = {
 
 async function main() {
   if (process.env.YTDLP_PATH) return;
-  const asset = assets[`${process.platform}-${process.arch}`];
+  // Building for another CPU than this one (the Dockerfile says which, in Docker's words).
+  const arch = { amd64: "x64", arm64: "arm64" }[process.env.YTDLP_ARCH] ?? process.arch;
+  const asset = assets[`${process.platform}-${arch}`];
   if (!asset) {
-    console.warn(`yt-dlp: no build for ${process.platform}-${process.arch}; link import is off`);
+    console.warn(`yt-dlp: no build for ${process.platform}-${arch}; link import is off`);
     return;
   }
   try {

@@ -1,0 +1,97 @@
+# Remixt on a server shared with other apps (scripts/server-deploy.sh,
+# DEPLOY.md → "On a server you share with other apps"). Its own stack and its own Postgres,
+# so no data is shared. The server's Caddy serves it: Caddy joins the shared
+# "edge" network and reads the site file install.sh writes into its sites/ folder.
+# Settings are in .env next to this file, kept on the server between deploys.
+#
+#   docker compose up -d        docker compose logs -f app        docker compose ps
+#
+# Memory: the server is small, so every container here has a hard cap. Measured 2026-12-23
+# under 1,072 real page loads, 16 at a time: the app peaked at 221 MB, Postgres stayed inside
+# its 160 MB. If memory ever runs out, Remixt is what gives way (oom_score_adj), not the
+# server's other apps.
+name: remixt
+
+x-log: &log
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  app:
+    <<: *log
+    image: remixt-app:${REMIXT_TAG:-latest}
+    env_file: .env
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://remixt:${POSTGRES_PASSWORD}@db:5432/remixt
+      NODE_OPTIONS: --max-old-space-size=${APP_MEMORY_MB:-256}
+    volumes: [data:/data]
+    networks:
+      default: {}
+      edge: { aliases: [remixt-app] }
+    # Asked through bash rather than a second Node (40 MB each time, on a server this small).
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3000 && printf 'GET /api/version HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      start_interval: 3s
+      retries: 4
+    mem_limit: ${APP_MEMORY_LIMIT:-448m}
+    memswap_limit: ${APP_SWAP_LIMIT:-640m}
+    oom_score_adj: 600
+    cpu_shares: 512
+    pids_limit: 200
+
+  db:
+    <<: *log
+    image: public.ecr.aws/docker/library/postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: remixt
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: remixt
+    # Sized for a small shared server: the whole database is a few dozen MB.
+    command: [postgres, -c, shared_buffers=32MB, -c, max_connections=40, -c, work_mem=2MB, -c, maintenance_work_mem=32MB, -c, effective_cache_size=128MB, -c, io_method=sync, -c, max_parallel_workers=0, -c, jit=off]
+    # Postgres 18's image keeps its data one level down (/var/lib/postgresql/18/docker).
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U remixt -d remixt"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    mem_limit: 160m
+    memswap_limit: 256m
+    oom_score_adj: 500
+    cpu_shares: 512
+
+  # A compressed dump every night (04:00 UTC, after the other apps' own) into ./backups, the last 14 kept.
+  backup:
+    <<: *log
+    image: public.ecr.aws/docker/library/postgres:18-alpine
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [./backups:/backups]
+    mem_limit: 64m
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          sleep $$(( (86400 + 4*3600 - $$(date -u +%s) % 86400) % 86400 + 1 ))
+          f=/backups/remixt-$$(date -u +%F).dump
+          pg_dump -h db -U remixt --format=custom --file=$$f.part remixt && mv $$f.part $$f && echo "[backup] done"
+          ls -1t /backups/remixt-*.dump | tail -n +15 | xargs -r rm --
+        done
+
+networks:
+  edge:
+    name: edge
+    external: true
+
+volumes:
+  pgdata:
+  data:

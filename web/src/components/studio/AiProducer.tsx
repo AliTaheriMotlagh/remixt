@@ -57,6 +57,7 @@ import {
   leadOf,
   mixSignature,
   prepareSession,
+  PARTS_ID,
   PRO_MIX_ID,
   NEW_SONG_ID,
   rebaseSession,
@@ -99,6 +100,7 @@ import { audioEngine } from "@/lib/client/audioEngine";
 import { laneName, useStudioStore, type StudioLane } from "@/lib/client/studioStore";
 import { DEFAULT_TIMING, loadKeepWhole, loadProMix, loadSync, loadTiming, saveKeepWhole, saveProMix, saveSync, saveTiming, type Timing, type Vibe } from "@/lib/client/aiControl";
 import AiScopeBar from "./AiScopeBar";
+import { VIBE_PREFIX, vibeIdeas } from "@/lib/client/assistant/vibes";
 import CoProducer from "./CoProducer";
 import MatchFinder from "./MatchFinder";
 import { useStudioView, type AiTab } from "@/lib/client/studioView";
@@ -191,10 +193,10 @@ const IN_TAB: Record<AiTab, (i: Idea) => boolean> = {
   timing: (i) => isShape(i) || isTempoChoice(i) || TIMING_FIXES.includes(i.id),
   drop: (i) => i.kind === "moment" && !isLayer(i),
   harmony: (i) => i.id === "key-part" || isLayer(i) || i.id.startsWith("tune:"),
-  style: (i) => i.kind === "full" || i.id.startsWith("sound-") || i.id === "fix-vocal-clash",
+  style: (i) => i.kind === "full" || i.id.startsWith("sound-") || i.id.startsWith(VIBE_PREFIX) || i.id === "fix-vocal-clash",
   mashup: (i) => i.id.startsWith("mash-"),
   // The co-producer's own hands-on changes.
-  ask: (i) => !!i.edits && i.id !== "key-part" && !i.id.startsWith("tune:"),
+  ask: (i) => i.id === PARTS_ID || (!!i.edits && !i.id.startsWith(VIBE_PREFIX) && i.id !== "key-part" && !i.id.startsWith("tune:")),
 };
 
 /** Ideas that place the vocal or change the speed — only one of those is on at a time (hands-on changes go on top). */
@@ -1143,6 +1145,7 @@ export default function AiProducer() {
     return new Set(ideas.filter((i) => ideaFits(i, from)).map((i) => i.id));
   }, [ideas, trial, lanes]);
   const fits = (i: Idea) => fitting.has(i.id);
+  const vibes = useMemo(() => vibeIdeas(baseLanes), [baseLanes]);
   const missing = !vocals.length ? "vocal" : !backings.length ? "beat" : null;
   const leadVocal = vocals.find((l) => !leadOf(l.laneId)) ?? vocals[0];
   const vibesNow = trying.length ? trying.flatMap((i) => i.vibes) : keptVibes;
@@ -1719,6 +1722,7 @@ export default function AiProducer() {
                 </Section>
               )}
               {lists.sounds.length > 0 && <Section icon={Sparkles} title="Sound" hint="Effects and levels on every line — one sound at a time">{lists.sounds.map((i) => sw(i))}</Section>}
+              {vibes.length > 0 && <Section icon={Sparkles} title="Feelings & places" hint="Dreamy, old radio, stadium, next door… — one at a time, on every line">{vibes.map((i) => sw(i))}</Section>}
               {lists.cleanUp.length > 0 && <Section icon={Bandage} title="Clean-up" hint="Small problems the AI spotted">{lists.cleanUp.map((i) => sw(i))}</Section>}
               <Section icon={SlidersHorizontal} title="Master it" hint="To a loudness target, measured and checked — one undo">
                 <MasterIt vibes={vibesNow} />
@@ -1772,7 +1776,7 @@ export default function AiProducer() {
 
           {/* Kept mounted on the other tabs (and while listening), so the conversation carries on. */}
           <div hidden={tab !== "ask" || explaining} className="min-h-full">
-            <CoProducer ctx={coproducer} question={question} />
+            <CoProducer ctx={coproducer} question={question} onTalk={() => setSheet("full")} />
           </div>
         </div>
 

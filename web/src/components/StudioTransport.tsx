@@ -441,6 +441,8 @@ export default function StudioTransport({
     if (!saveAsk) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- following the store: the save form asked for elsewhere
     setShowSave(true);
+    const { saveName } = useStudioView.getState();
+    if (saveName) setTitle(saveName);
     barRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [saveAsk]);
 

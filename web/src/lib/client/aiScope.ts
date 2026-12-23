@@ -18,6 +18,8 @@ export type ScopeRange = { start: number; end: number; label: string };
 export type Scope = {
   /** Timeline seconds the AI may change; null: the whole song. */
   range: ScopeRange | null;
+  /** More stretches it's heard in besides `range` (every chorus, not just the first). */
+  also?: { start: number; end: number }[];
   /** The lanes the AI may change; null: every lane. */
   lanes: string[] | null;
 };
@@ -68,17 +70,22 @@ function laneEnd(lane: StudioLane) {
   return Math.max(...clipsOf(lane).map((c) => clipEnd(lane, c)));
 }
 
+/** The part of `lane` inside (or outside) `start`..`end`, or null where it plays nothing there (see lanePartOf). */
+export function lanePart(lane: StudioLane, start: number, end: number, inside: boolean): StudioLane | null {
+  return lanePartOf(lane, [{ start, end }], inside);
+}
+
 /**
- * The part of `lane` inside (or outside) `start`..`end`, or null where it
+ * The part of `lane` inside (or outside) any of `ranges`, or null where it
  * plays nothing there. Its own fade in or out stays only where the lane
  * really starts or ends — not at a cut, where it would dip.
  */
-export function lanePart(lane: StudioLane, start: number, end: number, inside: boolean): StudioLane | null {
+export function lanePartOf(lane: StudioLane, ranges: { start: number; end: number }[], inside: boolean): StudioLane | null {
   const all = clipsOf(lane);
-  const cut = cutLaneAt(lane, [start, end]);
+  const cut = cutLaneAt(lane, ranges.flatMap((r) => [r.start, r.end]));
   const kept = cut.filter((c) => {
     const mid = (clipStart(lane, c) + clipEnd(lane, c)) / 2;
-    return mid > start && mid < end ? inside : !inside;
+    return ranges.some((r) => mid > r.start && mid < r.end) === inside;
   });
   if (!kept.length) return null;
   // Nothing was cut or left out: the lane as it is.
@@ -104,6 +111,7 @@ export function sectionLaneId(laneId: string, range: ScopeRange) {
 export function applyScope(baseline: StudioLane[], result: StudioLane[], scope: Scope): StudioLane[] {
   if (isWhole(scope)) return result;
   const range = scope.range;
+  const ranges = range ? [range, ...(scope.also ?? [])] : [];
   const out: StudioLane[] = [];
   const inBaseline = new Set(baseline.map((l) => l.laneId));
   const added = result.filter((l) => !inBaseline.has(l.laneId));
@@ -112,8 +120,8 @@ export function applyScope(baseline: StudioLane[], result: StudioLane[], scope: 
   const putIdea = (r: StudioLane, b: StudioLane | undefined) => {
     if (!range) return void out.push(r);
     if (b && sameSound(b, r)) return void out.push(b);
-    const before = b ? lanePart(b, range.start, range.end, false) : null;
-    const during = lanePart(r, range.start, range.end, true);
+    const before = b ? lanePartOf(b, ranges, false) : null;
+    const during = lanePartOf(r, ranges, true);
     if (before) out.push(before);
     if (during) {
       out.push(before ? { ...during, laneId: sectionLaneId(r.laneId, range), name: `${laneName(r)} · ${range.label}`.slice(0, 40), solo: false } : during);
@@ -135,7 +143,7 @@ export function applyScope(baseline: StudioLane[], result: StudioLane[], scope: 
     else if (r) putIdea(r, b);
     else if (range) {
       // Taken out by the idea (the beat swapped for its parts): it stays outside the section.
-      const before = lanePart(b, range.start, range.end, false);
+      const before = lanePartOf(b, ranges, false);
       if (before) out.push(before);
     }
     putAdded(b.laneId);

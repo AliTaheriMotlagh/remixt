@@ -3,10 +3,15 @@
 # cloudflare/deploy.sh or `wrangler secret`), so only a Cloudflare token is needed.
 name: Deploy to Cloudflare
 
+# By hand only: the site runs on its own server now (scripts/server-deploy.sh,
+# see DEPLOY.md). Running this would start the paid Cloudflare container again
+# and take the domain back from the server.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type MOVE BACK to run the site on Cloudflare again (paid)"
+        required: true
 
 concurrency:
   group: deploy-cloudflare
@@ -14,6 +19,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: inputs.confirm == 'MOVE BACK'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

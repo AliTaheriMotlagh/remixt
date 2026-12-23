@@ -1,7 +1,7 @@
 # Deploying Remixt 
 
 Songs are split into vocals and beat **in the listener's browser**, so the
-server only handles accounts, the library and remixes. Three setups:
+server only handles accounts, the library and remixes. Four setups:
 
 - **[Free on Vercel](#free-on-vercel-with-neon-and-vercel-blob)**
   (recommended): the app, the database (Neon) and the stems (Vercel Blob)
@@ -12,6 +12,9 @@ server only handles accounts, the library and remixes. Three setups:
   accepts.
 - **[Any other server](#your-own-server-docker)**: the same Docker image
   on any VPS.
+- **[A server you share with other apps](#on-a-server-you-share-with-other-apps)**:
+  next to them, behind the Caddy that's already there. **remixt.app is set
+  up this way.**
 
 ## How the splitting works (and what it costs visitors)
 
@@ -391,6 +394,43 @@ No domain? A free [DuckDNS](https://www.duckdns.org) name works:
 
 You can also use R2 for the stems here: pass the same `R2_*` variables with
 `-e`. Otherwise stems are stored in the volume.
+
+### On a server you share with other apps
+
+`./scripts/server-deploy.sh` from your own machine (needs Docker there). It
+builds the app for the server, copies over only what changed and starts it
+in `~/remixt` as its own Docker Compose stack: the app, its own Postgres
+and a nightly backup. Nothing of the other apps is touched except one file
+of its own in the shared Caddy's `sites/` folder. A version that doesn't
+answer is rolled back to the one before.
+
+`.env.server` at the repo root (never committed):
+
+```
+SERVER_SSH=root@<server-ip>
+SERVER_SSH_KEY_FILE=~/.ssh/<key>.pem
+SITE_DOMAIN=remixt.app
+```
+
+- **Domain:** two `A` records, `remixt.app` and `www`, to the server's
+  address, **DNS only** (grey cloud) so Caddy can get its certificate.
+  `CLOUDFLARE_API_TOKEN=… ./scripts/server-dns.sh --check` shows what would
+  change; without `--check` it does it.
+  Or from GitHub, with the repo's own token: **Actions → Point the domain →
+  Run workflow**, which also says whether the server answers from abroad.
+- **Not GitHub Pages:** it only serves plain files. Remixt needs a running
+  server and a database (accounts, library, saved remixes, Live, radio), and
+  response headers Pages can't send, which the song splitter needs.
+- **Before the domain points there**, look at it with
+  `curl --resolve remixt.app:443:<server-ip> https://remixt.app/`.
+- **Songs and stems** stay in R2 (free up to 10 GB, no charge for downloads).
+- **Backups** are kept on the same server: copy them somewhere else now and
+  then.
+- **From a server in Iran**, Claude, OpenRouter and YouTube don't answer:
+  the built-in assistant works, the AI chat and links from YouTube don't.
+- **The Cloudflare workflow** (`.github/workflows/deploy-cloudflare.yml`)
+  runs only by hand: it would start the paid container and take the domain
+  back.
 
 ### Through a Cloudflare Tunnel instead (no open ports)
 

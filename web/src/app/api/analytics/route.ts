@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth";
+import { countryOf } from "@/lib/country";
 import { getSettings } from "@/lib/settings/server";
 import { EVENTS } from "@/lib/analytics";
 import { recordEngagement, recordEvent, recordView } from "@/lib/analyticsStore";
@@ -61,8 +62,8 @@ export async function POST(req: NextRequest) {
       {
         userId: user?.id ?? null,
         userAgent: req.headers.get("user-agent") ?? "",
-        // The country the host's edge saw (Vercel, or Cloudflare in front); the address itself is never kept.
-        country: req.headers.get("x-vercel-ip-country") ?? req.headers.get("cf-ipcountry") ?? "",
+        // As far as it can be told (lib/country.ts); the address itself is never kept.
+        country: countryOf(req.headers),
         ownHost: req.nextUrl.hostname,
       }
     );

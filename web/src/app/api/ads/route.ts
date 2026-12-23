@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSettings } from "@/lib/settings/server";
 import { getCurrentUser } from "@/lib/auth";
+import { countryOf } from "@/lib/country";
 import { adsFor } from "@/lib/billing/store";
 import { adAudioUrl, adImageUrl, isOwnViewer, namesFor, parseTarget, pickCampaign, sharesFor, viewToken } from "@/lib/monetize/store";
 import { adsAllowed, pickPromoted } from "@/lib/monetize/adStore";
@@ -97,7 +98,7 @@ export async function GET(req: NextRequest) {
     // An ad network (AdSense, Yektanet…) before ours: it pays. Picture spots only, and not where the
     // page's maker blocked topics (a network's ads can't be filtered by our topics). Ours stays as the
     // fallback the page shows if the network has nothing to fill the spot with.
-    const network = features.ads && format === "card" && blockedTopics.length === 0 ? networkFor(networks, lang) : null;
+    const network = features.ads && format === "card" && blockedTopics.length === 0 ? networkFor(networks, lang, countryOf(req.headers)) : null;
     if (network) {
       return NextResponse.json(
         {
